@@ -1,0 +1,244 @@
+// Command larxy is a Minecraft Java Edition reverse proxy: one port in front of
+// many backends, selected by the hostname the player typed, plus an embedded
+// web panel for configuration and monitoring.
+package main
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/base64"
+	"errors"
+	"flag"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"os"
+	"os/signal"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/SeaMite43981045/larxy/internal/api"
+	"github.com/SeaMite43981045/larxy/internal/auth"
+	"github.com/SeaMite43981045/larxy/internal/config"
+	"github.com/SeaMite43981045/larxy/internal/store"
+)
+
+// Overridden at build time with:
+//
+//	go build -ldflags "-X main.version=1.0.0 -X main.commit=$(git rev-parse --short HEAD)"
+var (
+	version = "dev"
+	commit  = "none"
+)
+
+func main() {
+	if err := run(); err != nil {
+		fmt.Fprintln(os.Stderr, "larxy:", err)
+		os.Exit(1)
+	}
+}
+
+func run() error {
+	fs := flag.NewFlagSet("larxy", flag.ContinueOnError)
+	var (
+		configPath  = fs.String("config", "", "path to a JSON configuration file")
+		bind        = fs.String("bind", "", "panel listen address, host:port (overrides config and LARXY_PANEL_BIND)")
+		dbPath      = fs.String("db", "", "SQLite database path (overrides config and LARXY_DB_PATH)")
+		logLevel    = fs.String("log-level", "", "log level: debug, info, warn, error")
+		showVersion = fs.Bool("version", false, "print the version and exit")
+	)
+	fs.Usage = func() {
+		fmt.Fprintf(fs.Output(), "larxy %s (%s)\n\nUsage:\n  larxy [flags]\n\nFlags:\n", version, commit)
+		fs.PrintDefaults()
+		fmt.Fprintf(fs.Output(), "\nEnvironment:\n"+
+			"  LARXY_PANEL_BIND       panel listen address\n"+
+			"  LARXY_DB_PATH          SQLite database path\n"+
+			"  LARXY_LOG_LEVEL        debug, info, warn, error\n"+
+			"  LARXY_TRUSTED_PROXIES  comma-separated CIDRs allowed to set X-Forwarded-*\n"+
+			"  LARXY_PUBLIC_URLS      comma-separated extra browser origins accepted by the CSRF check\n"+
+			"  LARXY_ADMIN_USERNAME   administrator name for the first run (default admin)\n"+
+			"  LARXY_ADMIN_PASSWORD   administrator password for the first run; omit to have one generated\n")
+	}
+	if err := fs.Parse(os.Args[1:]); err != nil {
+		return err
+	}
+	if *showVersion {
+		fmt.Printf("larxy %s (%s)\n", version, commit)
+		return nil
+	}
+
+	cfg, err := config.Load(*configPath)
+	if err != nil {
+		return err
+	}
+	// Command-line flags win over the file and the environment.
+	if *bind != "" {
+		cfg.Panel.Bind = *bind
+	}
+	if *dbPath != "" {
+		cfg.Database.Path = *dbPath
+	}
+	if *logLevel != "" {
+		cfg.Log.Level = *logLevel
+	}
+	if err := cfg.Validate(); err != nil {
+		return err
+	}
+
+	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: cfg.SlogLevel()}))
+	slog.SetDefault(logger)
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	st, err := store.Open(ctx, cfg.Database.Path)
+	if err != nil {
+		return err
+	}
+	defer st.Close()
+	logger.Info("database ready", "path", st.Path())
+
+	if err := bootstrapAdmin(ctx, st, logger); err != nil {
+		return err
+	}
+
+	srv, err := api.New(api.Options{
+		Store:   st,
+		Config:  cfg,
+		Logger:  logger,
+		Version: version,
+		Commit:  commit,
+	})
+	if err != nil {
+		return err
+	}
+
+	httpSrv := &http.Server{
+		Addr:    cfg.Panel.Bind,
+		Handler: srv.Handler(),
+		// ReadHeaderTimeout bounds slowloris attacks on the header read.
+		ReadHeaderTimeout: 10 * time.Second,
+		IdleTimeout:       2 * time.Minute,
+		// ReadTimeout and WriteTimeout are deliberately unset: the panel streams
+		// Server-Sent Events, and a global write deadline would sever them.
+		ErrorLog: slog.NewLogLogger(logger.Handler(), slog.LevelWarn),
+	}
+
+	go pruneSessions(ctx, st, logger)
+
+	serveErr := make(chan error, 1)
+	go func() { serveErr <- httpSrv.ListenAndServe() }()
+
+	logger.Info("panel listening",
+		"address", cfg.Panel.Bind,
+		"url", "http://"+cfg.Panel.Bind+"/",
+		"dashboard_built", srv.DashboardBuilt(),
+	)
+	if !srv.DashboardBuilt() {
+		logger.Warn("the embedded dashboard is the committed placeholder; run `pnpm install && pnpm build` in web/ and rebuild to get the real panel")
+	}
+	logger.Info("note: the Minecraft data plane (proxy listeners and routes) arrives with milestone M1; this build serves the control plane only")
+
+	select {
+	case err := <-serveErr:
+		if err != nil && !errors.Is(err, http.ErrServerClosed) {
+			return fmt.Errorf("panel server: %w", err)
+		}
+		return nil
+	case <-ctx.Done():
+		logger.Info("shutdown signal received, draining connections")
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		if err := httpSrv.Shutdown(shutdownCtx); err != nil {
+			return fmt.Errorf("graceful shutdown: %w", err)
+		}
+		return nil
+	}
+}
+
+// bootstrapAdmin creates the first administrator account. On a fresh database
+// the password is generated and printed once; afterwards it is never recoverable,
+// which is the point of hashing it.
+func bootstrapAdmin(ctx context.Context, st *store.Store, logger *slog.Logger) error {
+	n, err := st.CountUsers(ctx)
+	if err != nil {
+		return err
+	}
+	if n > 0 {
+		return nil
+	}
+
+	username := os.Getenv("LARXY_ADMIN_USERNAME")
+	if username == "" {
+		username = "admin"
+	}
+
+	password, fromEnv := os.LookupEnv("LARXY_ADMIN_PASSWORD")
+	generated := false
+	if !fromEnv || password == "" {
+		if password, err = generatePassword(); err != nil {
+			return err
+		}
+		generated = true
+	}
+
+	hash, err := auth.HashPassword(password)
+	if err != nil {
+		return err
+	}
+	if _, err := st.CreateUser(ctx, username, hash); err != nil {
+		return err
+	}
+
+	if generated {
+		rule := strings.Repeat("=", 70)
+		fmt.Fprintf(os.Stderr, `
+%s
+ larxy: created the panel administrator account
+
+   username:  %s
+   password:  %s
+
+ Write this down now. It is shown once and cannot be recovered, because only
+ its argon2id hash is stored. To pick your own instead, set
+ LARXY_ADMIN_PASSWORD before the first start (or delete the database and start
+ over).
+%s
+
+`, rule, username, password, rule)
+	} else {
+		logger.Info("created panel administrator from LARXY_ADMIN_PASSWORD", "username", username)
+	}
+	return nil
+}
+
+func generatePassword() (string, error) {
+	buf := make([]byte, 18)
+	if _, err := rand.Read(buf); err != nil {
+		return "", fmt.Errorf("generate administrator password: %w", err)
+	}
+	return base64.RawURLEncoding.EncodeToString(buf), nil
+}
+
+// pruneSessions periodically removes expired login sessions. It shares the
+// process context, so it stops on shutdown.
+func pruneSessions(ctx context.Context, st *store.Store, logger *slog.Logger) {
+	ticker := time.NewTicker(time.Hour)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			n, err := st.DeleteExpiredAuthSessions(ctx, time.Now())
+			if err != nil {
+				logger.Warn("pruning expired sessions failed", "error", err)
+				continue
+			}
+			if n > 0 {
+				logger.Debug("pruned expired sessions", "count", n)
+			}
+		}
+	}
+}

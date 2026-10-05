@@ -1,0 +1,40 @@
+# Go build output
+/larxy
+/larxy.exe
+/dist/
+*.test
+*.out
+
+# Embedded dashboard assets. The directory must exist for //go:embed all:dist to
+# resolve, so .gitkeep is tracked; everything Vite emits is generated and
+# scripts/postbuild.mjs restores the .gitkeep after each build.
+/internal/web/dist/*
+!/internal/web/dist/.gitkeep
+
+# Node / frontend
+web/node_modules/
+web/dist/
+web/src/auto-imports.d.ts
+web/src/components.d.ts
+web/*.tsbuildinfo
+
+# Runtime state
+/data/
+*.db
+*.db-wal
+*.db-shm
+*.log
+
+# Local config
+larxy.json
+/config.local.json
+
+# Research scratch: contains third-party sources (BungeeCord / Paper / Velocity)
+# downloaded for reading. Not ours, never commit.
+/_research/
+
+# Editor / OS
+.vscode/
+.idea/
+Thumbs.db
+desktop.ini

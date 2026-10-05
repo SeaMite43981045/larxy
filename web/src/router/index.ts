@@ -1,0 +1,51 @@
+import { createRouter, createWebHistory } from 'vue-router'
+
+import AppLayout from '../layouts/AppLayout.vue'
+import DashboardView from '../views/DashboardView.vue'
+import LoginView from '../views/LoginView.vue'
+import { useAuthStore } from '../stores/auth'
+
+declare module 'vue-router' {
+  interface RouteMeta {
+    /** Pages reachable without a session. */
+    public?: boolean
+  }
+}
+
+export const router = createRouter({
+  // History mode: the Go server falls back to index.html for unknown paths, so
+  // deep links survive a hard refresh.
+  history: createWebHistory(),
+  routes: [
+    {
+      path: '/login',
+      name: 'login',
+      component: LoginView,
+      meta: { public: true },
+    },
+    {
+      path: '/',
+      component: AppLayout,
+      children: [{ path: '', name: 'dashboard', component: DashboardView }],
+    },
+    // Anything unknown belongs to the SPA shell.
+    { path: '/:pathMatch(.*)*', redirect: '/' },
+  ],
+})
+
+router.beforeEach(async (to) => {
+  const auth = useAuthStore()
+
+  // Resolve the session once per page load, before the first guard decision.
+  if (!auth.initialised) {
+    await auth.refresh()
+  }
+
+  if (!to.meta.public && !auth.user) {
+    return { name: 'login', query: { redirect: to.fullPath } }
+  }
+  if (to.name === 'login' && auth.user) {
+    return { name: 'dashboard' }
+  }
+  return true
+})

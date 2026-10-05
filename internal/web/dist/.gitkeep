@@ -1,0 +1,2 @@
+# Keeps internal/web/dist present so that //go:embed all:dist resolves on a
+# fresh clone, before the dashboard has been built.
