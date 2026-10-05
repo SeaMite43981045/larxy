@@ -1,0 +1,16 @@
+# Normalise line endings to LF everywhere. The repository stores LF and the
+# working tree keeps LF too, so a Windows checkout and a Linux deployment
+# produce identical diffs instead of whole-file rewrites.
+* text=auto eol=lf
+
+# Binary assets must never be touched.
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.gif binary
+*.ico binary
+*.woff binary
+*.woff2 binary
+
+# Keep generated lockfiles out of merge conflicts' way.
+web/pnpm-lock.yaml -diff linguist-generated
