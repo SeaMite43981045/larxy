@@ -51,7 +51,10 @@ type Listener struct {
 
 // Options configures the data plane.
 type Options struct {
-	Routes *router.Table
+	// Routes is the current routing table, behind a holder rather than held
+	// directly: the panel replaces the table when configuration changes, and the
+	// data plane must see the new one for the next connection without a restart.
+	Routes *router.Holder
 	Logger *slog.Logger
 
 	// HandshakeTimeout bounds how long a client may take to send its handshake.
@@ -152,7 +155,7 @@ func New(opts Options, listeners []Listener) (*Server, error) {
 			return nil, fmt.Errorf("proxy: listener %d bind %q is not host:port: %w", i+1, ln.Bind, err)
 		}
 		if ln.DefaultRoute != "" {
-			if _, ok := opts.Routes.ByName(ln.DefaultRoute); !ok {
+			if _, ok := opts.Routes.Get().ByName(ln.DefaultRoute); !ok {
 				return nil, fmt.Errorf("proxy: listener %s default_route %q is not a configured route",
 					ln.Bind, ln.DefaultRoute)
 			}
@@ -363,9 +366,13 @@ func (s *Server) handle(ctx context.Context, conn net.Conn, ln Listener) {
 
 	tracked = s.registry.Track(sess.ClientAddr, sess.Host, sess.RawHost, hs.ProtocolVersion, hs.NextState)
 
-	route, ok := s.opts.Routes.Match(sess.Host)
+	// One snapshot per connection: the table is read once so that matching and
+	// selection cannot disagree, even if a change lands mid-handshake.
+	table := s.opts.Routes.Get()
+
+	route, ok := table.Match(sess.Host)
 	if !ok && ln.DefaultRoute != "" {
-		route, ok = s.opts.Routes.ByName(ln.DefaultRoute)
+		route, ok = table.ByName(ln.DefaultRoute)
 	}
 	if !ok {
 		sess.Err = ErrNoRoute
@@ -386,7 +393,7 @@ func (s *Server) handle(ctx context.Context, conn net.Conn, ln Listener) {
 	}
 	sess.Route = route.Name
 
-	instance, ok := s.opts.Routes.Pick(route)
+	instance, ok := table.Pick(route)
 	if !ok {
 		// Every instance of the route is disabled, which is a configuration
 		// state rather than a fault: report it the same way as an unreachable

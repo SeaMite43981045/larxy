@@ -22,6 +22,18 @@ type PanelData struct {
 	// Health returns the last probe of every instance by name. Instances that
 	// have not been probed yet are absent rather than present-and-healthy.
 	Health func() map[string]health.Result
+
+	// Writer applies configuration changes. nil means this process cannot write
+	// configuration at all, which the write endpoints report rather than failing
+	// in some less obvious way.
+	Writer ConfigWriter
+}
+
+func (p *PanelData) writer() ConfigWriter {
+	if p == nil {
+		return nil
+	}
+	return p.Writer
 }
 
 func (p *PanelData) table() *router.Table {

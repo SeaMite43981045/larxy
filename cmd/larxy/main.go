@@ -21,6 +21,7 @@ import (
 	"github.com/SeaMite43981045/larxy/internal/api"
 	"github.com/SeaMite43981045/larxy/internal/auth"
 	"github.com/SeaMite43981045/larxy/internal/config"
+	"github.com/SeaMite43981045/larxy/internal/configsvc"
 	"github.com/SeaMite43981045/larxy/internal/health"
 	"github.com/SeaMite43981045/larxy/internal/proxy"
 	"github.com/SeaMite43981045/larxy/internal/router"
@@ -106,11 +107,33 @@ func run() error {
 		return err
 	}
 
-	// The routing table is validated at startup, so a bad route fails the process
-	// rather than surfacing as a mysterious disconnect later.
-	routeTable, err := router.NewTable(cfg.Proxy.Instances, cfg.Proxy.Routes)
+	// Configuration lives in the database, because the panel edits it at runtime.
+	// The configuration file is now only a seed for a fresh database: once the
+	// panel has been used, re-applying the file would silently undo edits.
+	//
+	// An empty table is published before the first load so that the data plane can
+	// start in parallel; the real table replaces it moments later.
+	emptyTable, err := router.NewTable(nil, nil)
 	if err != nil {
 		return err
+	}
+	holder := router.NewHolder(emptyTable)
+	configService := configsvc.New(st, holder, logger)
+
+	seedInstances, seedRoutes := configsvc.FromConfig(cfg.Proxy.Instances, cfg.Proxy.Routes)
+	seeded, err := configService.SeedFromFile(ctx, seedInstances, seedRoutes)
+	if err != nil {
+		return err
+	}
+	if seeded {
+		logger.Info("seeded configuration from the config file",
+			"instances", len(seedInstances), "routes", len(seedRoutes))
+	}
+	if err := configService.Reload(ctx); err != nil {
+		// A database that holds an invalid configuration is worth failing on: it
+		// means something bypassed the validation that writes are supposed to go
+		// through, and starting anyway would route players unpredictably.
+		return fmt.Errorf("load configuration: %w", err)
 	}
 
 	listeners := make([]proxy.Listener, 0, len(cfg.Proxy.Listeners))
@@ -120,7 +143,7 @@ func run() error {
 
 	timeouts := cfg.DataPlaneTimeouts()
 	dataPlane, err := proxy.New(proxy.Options{
-		Routes:                routeTable,
+		Routes:                holder,
 		Logger:                logger,
 		HandshakeTimeout:      timeouts.Handshake,
 		LoginStartTimeout:     timeouts.LoginStart,
@@ -147,7 +170,7 @@ func run() error {
 	// without restarting it. It is created before the API server because the
 	// server exposes its results.
 	checker := health.New(health.Options{
-		Instances: func() []*router.Instance { return routeTable.Instances() },
+		Instances: func() []*router.Instance { return configService.Table().Instances() },
 		Logger:    logger,
 	})
 	go checker.Run(ctx)
@@ -159,10 +182,10 @@ func run() error {
 		Version: version,
 		Commit:  commit,
 		Panel: &api.PanelData{
-			// The getter reads the variable rather than a captured copy, so
-			// replacing the table on a configuration change is enough to make the
-			// panel report the new routing without a restart.
-			Table:     func() *router.Table { return routeTable },
+			// Read through the service rather than capturing a table, so the panel
+			// always reports the routing that is actually in force.
+			Table:     configService.Table,
+			Writer:    configService,
 			Sessions:  dataPlane.Sessions,
 			Totals:    dataPlane.Totals,
 			Listeners: func() []string { return boundAddrs },

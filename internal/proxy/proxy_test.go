@@ -87,7 +87,7 @@ func testProxy(t *testing.T, spec routeSpec, opts func(*Options)) (string, <-cha
 	sessions := make(chan Session, 8)
 
 	options := Options{
-		Routes: table,
+		Routes: router.NewHolder(table),
 		Logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
 		OnSession: func(s Session) {
 			sessions <- s
@@ -436,7 +436,7 @@ func TestDefaultRouteIsUsedWhenHostMatchesNothing(t *testing.T) {
 	}
 
 	srv, err := New(Options{
-		Routes: table,
+		Routes: router.NewHolder(table),
 		Logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
 	}, []Listener{{Bind: "127.0.0.1:0", DefaultRoute: "lobby"}})
 	if err != nil {

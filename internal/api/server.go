@@ -151,6 +151,16 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/routes", s.requireAuth(s.handleRoutes))
 	s.mux.HandleFunc("GET /api/sessions", s.requireAuth(s.handleSessions))
 
+	// Configuration writes. Being non-GET, they are already covered by the
+	// cross-origin protection middleware; the session check runs first so an
+	// anonymous caller is told to sign in rather than being rejected as CSRF.
+	s.mux.HandleFunc("POST /api/instances", s.requireAuth(s.handleCreateInstance))
+	s.mux.HandleFunc("PUT /api/instances/{name}", s.requireAuth(s.handleUpdateInstance))
+	s.mux.HandleFunc("DELETE /api/instances/{name}", s.requireAuth(s.handleDeleteInstance))
+	s.mux.HandleFunc("POST /api/routes", s.requireAuth(s.handleCreateRoute))
+	s.mux.HandleFunc("PUT /api/routes/{name}", s.requireAuth(s.handleUpdateRoute))
+	s.mux.HandleFunc("DELETE /api/routes/{name}", s.requireAuth(s.handleDeleteRoute))
+
 	// "/api/" is more specific than "/", so unmatched API paths get a JSON 404
 	// instead of being swallowed by the SPA fallback.
 	s.mux.HandleFunc("/api/", s.handleAPINotFound)
