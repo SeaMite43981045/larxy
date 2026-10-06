@@ -1,4 +1,10 @@
 // Package router maps the hostname a player typed to a backend server.
+//
+// The model has two entities. An Instance is a backend Minecraft server, named
+// so that it can be managed on its own and re-addressed without editing every
+// rule that uses it. A Route maps hostnames to the instances that may serve
+// them. The panel manages both, which is why an instance is not merely an
+// address buried inside a route.
 package router
 
 import (
@@ -48,17 +54,71 @@ func IsIPLiteral(host string) bool {
 	return net.ParseIP(strings.Trim(host, "[]")) != nil
 }
 
-// Backend is one server that can serve a route.
-type Backend struct {
-	Address string `json:"address"`
+// ForwardingMode describes how the player's real address reaches the backend.
+type ForwardingMode string
+
+const (
+	// ForwardNone leaves the backend seeing larxy's address.
+	ForwardNone ForwardingMode = "none"
+	// ForwardProxyV2 sends a PROXY protocol v2 header before the handshake.
+	// Paper supports it natively; Fabric and Forge need a mod.
+	ForwardProxyV2 ForwardingMode = "proxy_v2"
+	// ForwardBungeeLegacy injects the address into the handshake's server
+	// address field, the way BungeeCord does. Widely compatible, but the backend
+	// must run with online-mode=false and therefore stops verifying accounts.
+	ForwardBungeeLegacy ForwardingMode = "bungee_legacy"
+)
+
+// Valid reports whether the mode is one larxy knows.
+func (m ForwardingMode) Valid() bool {
+	switch m {
+	case ForwardNone, ForwardProxyV2, ForwardBungeeLegacy:
+		return true
+	default:
+		return false
+	}
 }
 
-// Route is a named destination reachable under one or more hostnames.
+// Instance is a backend Minecraft server.
+type Instance struct {
+	Name    string `json:"name"`
+	Address string `json:"address"`
+
+	// Enabled is a pointer so that omitting it means "enabled". A plain bool
+	// would silently disable every instance in a hand-written config file, and
+	// the symptom — nothing routes — would look like a routing bug.
+	Enabled *bool `json:"enabled"`
+	Weight  int   `json:"weight"`
+
+	// Forwarding is the real-IP strategy requested for this instance. Each
+	// backend has its own answer because support differs by server software.
+	Forwarding ForwardingMode `json:"forwarding"`
+
+	// Maintenance and the two message fields are what a player sees when this
+	// instance is deliberately out of service, or what replaces the backend's own
+	// MOTD when an operator wants to rebrand the listing.
+	Maintenance     bool   `json:"maintenance"`
+	MaintenanceMOTD string `json:"maintenance_motd"`
+	MOTDOverride    string `json:"motd_override"`
+}
+
+// IsEnabled reports whether the instance may receive new connections.
+func (i *Instance) IsEnabled() bool { return i.Enabled == nil || *i.Enabled }
+
+// Route maps hostnames to the instances that can serve them.
 type Route struct {
-	Name      string    `json:"name"`
-	Hosts     []string  `json:"hosts"`
-	Wildcards []string  `json:"wildcards"`
-	Backends  []Backend `json:"backends"`
+	Name      string   `json:"name"`
+	Hosts     []string `json:"hosts"`
+	Wildcards []string `json:"wildcards"`
+
+	// Instances are instance names, not addresses, so that a backend can be
+	// re-addressed or renamed without touching every route that references it.
+	Instances []string `json:"instances"`
+
+	// LB is the selection policy across several instances. Empty and
+	// "round_robin" are equivalent today; health-aware selection arrives with the
+	// health checker.
+	LB string `json:"lb"`
 }
 
 // wildcard is a pre-parsed "*.example.com" suffix rule.
@@ -70,34 +130,81 @@ type wildcard struct {
 // Table is an immutable routing table.
 //
 // Replacement rather than mutation is what makes hot reload safe: connections
-// already in flight keep the route they resolved, and new connections see the
+// already in flight keep the instance they resolved, and new connections see the
 // new table with no locking on the data path.
 type Table struct {
 	exact     map[string]*Route
 	wildcards []wildcard // ordered longest suffix first
 	byName    map[string]*Route
-	rr        map[string]*atomic.Uint64
+
+	instances     map[string]*Instance
+	instanceOrder []*Instance
+
+	rr map[string]*atomic.Uint64
 }
 
-// NewTable validates routes and builds a lookup table.
-func NewTable(routes []Route) (*Table, error) {
+// NewTable validates instances and routes, then builds a lookup table.
+func NewTable(instances []Instance, routes []Route) (*Table, error) {
 	t := &Table{
-		exact:  make(map[string]*Route),
-		byName: make(map[string]*Route),
-		rr:     make(map[string]*atomic.Uint64),
+		exact:     make(map[string]*Route),
+		byName:    make(map[string]*Route),
+		instances: make(map[string]*Instance),
+		rr:        make(map[string]*atomic.Uint64),
 	}
 
-	// Copy each route, slices included. The table is meant to be immutable so
-	// that swapping it on reload is safe while connections are in flight; a
-	// shallow copy would leave the caller able to mutate a live route by
-	// accident.
-	stable := make([]*Route, 0, len(routes))
+	// Copy everything: the table is meant to be immutable so that swapping it on
+	// reload is safe while connections are in flight. A shallow copy would leave
+	// the caller able to mutate a live instance by accident.
+	for i := range instances {
+		src := instances[i]
+		inst := Instance{
+			Name:            src.Name,
+			Address:         src.Address,
+			Weight:          src.Weight,
+			Forwarding:      src.Forwarding,
+			Maintenance:     src.Maintenance,
+			MaintenanceMOTD: src.MaintenanceMOTD,
+			MOTDOverride:    src.MOTDOverride,
+		}
+		if src.Enabled != nil {
+			v := *src.Enabled
+			inst.Enabled = &v
+		}
+
+		if strings.TrimSpace(inst.Name) == "" {
+			return nil, fmt.Errorf("router: instance %d has no name", i+1)
+		}
+		if _, dup := t.instances[inst.Name]; dup {
+			return nil, fmt.Errorf("router: duplicate instance name %q", inst.Name)
+		}
+		if _, _, err := net.SplitHostPort(inst.Address); err != nil {
+			return nil, fmt.Errorf("router: instance %q address %q is not host:port: %w",
+				inst.Name, inst.Address, err)
+		}
+		if inst.Weight < 0 {
+			return nil, fmt.Errorf("router: instance %q weight must not be negative", inst.Name)
+		}
+		if inst.Forwarding == "" {
+			inst.Forwarding = ForwardNone
+		}
+		if !inst.Forwarding.Valid() {
+			return nil, fmt.Errorf("router: instance %q has unknown forwarding mode %q",
+				inst.Name, inst.Forwarding)
+		}
+
+		ptr := &inst
+		t.instances[ptr.Name] = ptr
+		t.instanceOrder = append(t.instanceOrder, ptr)
+	}
+
 	for i := range routes {
+		src := routes[i]
 		r := Route{
-			Name:      routes[i].Name,
-			Hosts:     append([]string(nil), routes[i].Hosts...),
-			Wildcards: append([]string(nil), routes[i].Wildcards...),
-			Backends:  append([]Backend(nil), routes[i].Backends...),
+			Name:      src.Name,
+			Hosts:     append([]string(nil), src.Hosts...),
+			Wildcards: append([]string(nil), src.Wildcards...),
+			Instances: append([]string(nil), src.Instances...),
+			LB:        src.LB,
 		}
 
 		if strings.TrimSpace(r.Name) == "" {
@@ -106,13 +213,12 @@ func NewTable(routes []Route) (*Table, error) {
 		if _, dup := t.byName[r.Name]; dup {
 			return nil, fmt.Errorf("router: duplicate route name %q", r.Name)
 		}
-		if len(r.Backends) == 0 {
-			return nil, fmt.Errorf("router: route %q has no backends", r.Name)
+		if len(r.Instances) == 0 {
+			return nil, fmt.Errorf("router: route %q has no instances", r.Name)
 		}
-		for j, b := range r.Backends {
-			if _, _, err := net.SplitHostPort(b.Address); err != nil {
-				return nil, fmt.Errorf("router: route %q backend %d %q is not host:port: %w",
-					r.Name, j+1, b.Address, err)
+		for _, name := range r.Instances {
+			if _, ok := t.instances[name]; !ok {
+				return nil, fmt.Errorf("router: route %q references unknown instance %q", r.Name, name)
 			}
 		}
 		if len(r.Hosts) == 0 && len(r.Wildcards) == 0 {
@@ -120,12 +226,13 @@ func NewTable(routes []Route) (*Table, error) {
 		}
 
 		ptr := &r
-		stable = append(stable, ptr)
 		t.byName[ptr.Name] = ptr
 		t.rr[ptr.Name] = &atomic.Uint64{}
 	}
 
-	for _, r := range stable {
+	// Host and wildcard indices are built after every route exists, so a
+	// duplicate hostname is reported regardless of ordering.
+	for _, r := range t.byName {
 		for _, h := range r.Hosts {
 			key := NormaliseHost(h)
 			if key == "" {
@@ -155,6 +262,10 @@ func NewTable(routes []Route) (*Table, error) {
 	// regardless of configuration order.
 	sort.SliceStable(t.wildcards, func(i, j int) bool {
 		return len(t.wildcards[i].suffix) > len(t.wildcards[j].suffix)
+	})
+
+	sort.SliceStable(t.instanceOrder, func(i, j int) bool {
+		return t.instanceOrder[i].Name < t.instanceOrder[j].Name
 	})
 
 	return t, nil
@@ -211,20 +322,49 @@ func (t *Table) Routes() []*Route {
 	return out
 }
 
-// Pick chooses a backend for a route.
+// Instance resolves an instance by name.
+func (t *Table) Instance(name string) (*Instance, bool) {
+	in, ok := t.instances[name]
+	return in, ok
+}
+
+// Instances returns every instance, ordered by name.
+func (t *Table) Instances() []*Instance {
+	return append([]*Instance(nil), t.instanceOrder...)
+}
+
+// RouteInstances resolves a route's instance names to instances, skipping any
+// that are disabled so that a paused backend stops receiving players.
+func (t *Table) RouteInstances(r *Route) []*Instance {
+	out := make([]*Instance, 0, len(r.Instances))
+	for _, name := range r.Instances {
+		in, ok := t.instances[name]
+		if !ok || !in.IsEnabled() {
+			continue
+		}
+		out = append(out, in)
+	}
+	return out
+}
+
+// Pick chooses an instance for a route.
 //
-// Selection rotates so that a multi-backend route spreads load. It is not yet
-// health-aware — that arrives with the health checker in M3, which is also what
-// makes a multi-backend route safe rather than merely balanced.
-func (t *Table) Pick(r *Route) Backend {
-	if len(r.Backends) == 1 {
-		return r.Backends[0]
+// Selection rotates so that a multi-instance route spreads load. It is not yet
+// health-aware — that arrives with the health checker, which is also what makes
+// a multi-instance route safe rather than merely balanced. Returns false when
+// every instance of the route is disabled or unavailable.
+func (t *Table) Pick(r *Route) (*Instance, bool) {
+	candidates := t.RouteInstances(r)
+	if len(candidates) == 0 {
+		return nil, false
+	}
+	if len(candidates) == 1 {
+		return candidates[0], true
 	}
 	counter := t.rr[r.Name]
 	if counter == nil {
-		// A route that did not come from NewTable (hand-built in a test).
-		return r.Backends[0]
+		return candidates[0], true
 	}
 	n := counter.Add(1) - 1
-	return r.Backends[int(n%uint64(len(r.Backends)))]
+	return candidates[int(n%uint64(len(candidates)))], true
 }

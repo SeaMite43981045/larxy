@@ -76,7 +76,12 @@ type Proxy struct {
 	// per-listener default route lets one host serve otherwise unrelated servers.
 	Listeners []ProxyListener `json:"listeners"`
 
-	// Routes map hostnames to backends.
+	// Instances are the backend Minecraft servers. They are first-class because
+	// routes point at them by name, and because the panel manages them
+	// independently of the rules that use them.
+	Instances []router.Instance `json:"instances"`
+
+	// Routes map hostnames to instances.
 	Routes []router.Route `json:"routes"`
 
 	// StatusVersionName is the version name in responses the proxy generates
@@ -249,9 +254,9 @@ func (p *Proxy) validate() error {
 		}
 	}
 
-	// Building the table here means bad routes are rejected at startup, with the
-	// same rules the data plane will apply.
-	table, err := router.NewTable(p.Routes)
+	// Building the table here means bad instances and routes are rejected at
+	// startup, with the same rules the data plane will apply.
+	table, err := router.NewTable(p.Instances, p.Routes)
 	if err != nil {
 		return err
 	}

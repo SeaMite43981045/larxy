@@ -60,11 +60,26 @@ func fakeEncryptionRequest() []byte {
 	return mcproto.EncodeFrame(0x01, []byte("fake-encryption-request"))
 }
 
+// routeSpec is a route plus the single instance that serves it. Almost every
+// test needs exactly that shape, and spelling it out at each call site would
+// bury the behaviour under boilerplate.
+type routeSpec struct {
+	instances []router.Instance
+	routes    []router.Route
+}
+
+func routeTo(name, host, address string) routeSpec {
+	return routeSpec{
+		instances: []router.Instance{{Name: name, Address: address}},
+		routes:    []router.Route{{Name: name, Hosts: []string{host}, Instances: []string{name}}},
+	}
+}
+
 // testProxy wires a proxy in front of backends and returns its address.
-func testProxy(t *testing.T, routes []router.Route, opts func(*Options)) (string, <-chan Session) {
+func testProxy(t *testing.T, spec routeSpec, opts func(*Options)) (string, <-chan Session) {
 	t.Helper()
 
-	table, err := router.NewTable(routes)
+	table, err := router.NewTable(spec.instances, spec.routes)
 	if err != nil {
 		t.Fatalf("build routing table: %v", err)
 	}
@@ -158,11 +173,7 @@ func dial(t *testing.T, addr string) net.Conn {
 func TestForwardsHandshakeAndLoginStartVerbatim(t *testing.T) {
 	backend := newFakeBackend(t)
 
-	proxyAddr, sessions := testProxy(t, []router.Route{{
-		Name:     "survival",
-		Hosts:    []string{"survival.example.com"},
-		Backends: []router.Backend{{Address: backend.addr()}},
-	}}, nil)
+	proxyAddr, sessions := testProxy(t, routeTo("survival", "survival.example.com", backend.addr()), nil)
 
 	conn := dial(t, proxyAddr)
 
@@ -212,11 +223,7 @@ func TestForwardsHandshakeAndLoginStartVerbatim(t *testing.T) {
 func TestForwardsWhenFramesArriveSeparately(t *testing.T) {
 	backend := newFakeBackend(t)
 
-	proxyAddr, sessions := testProxy(t, []router.Route{{
-		Name:     "survival",
-		Hosts:    []string{"survival.example.com"},
-		Backends: []router.Backend{{Address: backend.addr()}},
-	}}, nil)
+	proxyAddr, sessions := testProxy(t, routeTo("survival", "survival.example.com", backend.addr()), nil)
 
 	conn := dial(t, proxyAddr)
 
@@ -256,11 +263,7 @@ func TestForwardsWhenFramesArriveSeparately(t *testing.T) {
 func TestHandshakeWithForgeTokenIsForwardedUntouched(t *testing.T) {
 	backend := newFakeBackend(t)
 
-	proxyAddr, _ := testProxy(t, []router.Route{{
-		Name:     "modded",
-		Hosts:    []string{"modded.example.com"},
-		Backends: []router.Backend{{Address: backend.addr()}},
-	}}, nil)
+	proxyAddr, _ := testProxy(t, routeTo("modded", "modded.example.com", backend.addr()), nil)
 
 	conn := dial(t, proxyAddr)
 
@@ -286,11 +289,7 @@ func TestHandshakeWithForgeTokenIsForwardedUntouched(t *testing.T) {
 func TestBackendResponseReachesClient(t *testing.T) {
 	backend := newFakeBackend(t)
 
-	proxyAddr, _ := testProxy(t, []router.Route{{
-		Name:     "survival",
-		Hosts:    []string{"survival.example.com"},
-		Backends: []router.Backend{{Address: backend.addr()}},
-	}}, nil)
+	proxyAddr, _ := testProxy(t, routeTo("survival", "survival.example.com", backend.addr()), nil)
 
 	conn := dial(t, proxyAddr)
 	if _, err := conn.Write(handshake("survival.example.com", mcproto.StateLogin)); err != nil {
@@ -314,11 +313,7 @@ func TestBackendResponseReachesClient(t *testing.T) {
 // TestUnmatchedNameGetsStatusResponse covers the no-route path for a hostname
 // that looks like a typo rather than a port scan.
 func TestUnmatchedNameGetsStatusResponse(t *testing.T) {
-	proxyAddr, sessions := testProxy(t, []router.Route{{
-		Name:     "survival",
-		Hosts:    []string{"survival.example.com"},
-		Backends: []router.Backend{{Address: "127.0.0.1:1"}},
-	}}, nil)
+	proxyAddr, sessions := testProxy(t, routeTo("survival", "survival.example.com", "127.0.0.1:1"), nil)
 
 	conn := dial(t, proxyAddr)
 
@@ -361,11 +356,7 @@ func TestUnmatchedNameGetsStatusResponse(t *testing.T) {
 // TestUnmatchedNamePingGetsPong follows the status exchange to its end. A client
 // that receives a status response but no pong treats the listing as failed.
 func TestUnmatchedNamePingGetsPong(t *testing.T) {
-	proxyAddr, _ := testProxy(t, []router.Route{{
-		Name:     "survival",
-		Hosts:    []string{"survival.example.com"},
-		Backends: []router.Backend{{Address: "127.0.0.1:1"}},
-	}}, nil)
+	proxyAddr, _ := testProxy(t, routeTo("survival", "survival.example.com", "127.0.0.1:1"), nil)
 
 	conn := dial(t, proxyAddr)
 
@@ -397,11 +388,7 @@ func TestUnmatchedNamePingGetsPong(t *testing.T) {
 // TestBareIPGetsNothing checks the anti-scanning behaviour: a bare address gets
 // silence so the proxy does not advertise itself to a port scanner.
 func TestBareIPGetsNothing(t *testing.T) {
-	proxyAddr, _ := testProxy(t, []router.Route{{
-		Name:     "survival",
-		Hosts:    []string{"survival.example.com"},
-		Backends: []router.Backend{{Address: "127.0.0.1:1"}},
-	}}, nil)
+	proxyAddr, _ := testProxy(t, routeTo("survival", "survival.example.com", "127.0.0.1:1"), nil)
 
 	conn := dial(t, proxyAddr)
 	if _, err := conn.Write(handshake("203.0.113.9", mcproto.StateStatus)); err != nil {
@@ -417,7 +404,7 @@ func TestBareIPGetsNothing(t *testing.T) {
 
 // TestLegacyPingGetsKickResponse covers pre-1.7 clients.
 func TestLegacyPingGetsKickResponse(t *testing.T) {
-	proxyAddr, sessions := testProxy(t, nil, nil)
+	proxyAddr, sessions := testProxy(t, routeSpec{}, nil)
 
 	conn := dial(t, proxyAddr)
 	if _, err := conn.Write([]byte{0xFE, 0x01}); err != nil {
@@ -442,11 +429,8 @@ func TestLegacyPingGetsKickResponse(t *testing.T) {
 func TestDefaultRouteIsUsedWhenHostMatchesNothing(t *testing.T) {
 	backend := newFakeBackend(t)
 
-	table, err := router.NewTable([]router.Route{{
-		Name:     "lobby",
-		Hosts:    []string{"lobby.example.com"},
-		Backends: []router.Backend{{Address: backend.addr()}},
-	}})
+	spec := routeTo("lobby", "lobby.example.com", backend.addr())
+	table, err := router.NewTable(spec.instances, spec.routes)
 	if err != nil {
 		t.Fatalf("NewTable: %v", err)
 	}
@@ -495,11 +479,7 @@ func TestDefaultRouteIsUsedWhenHostMatchesNothing(t *testing.T) {
 // TestNoRouteForLoginClosesWithoutBackend checks that a login for an unknown
 // hostname is refused rather than forwarded anywhere.
 func TestNoRouteForLoginClosesWithoutBackend(t *testing.T) {
-	proxyAddr, sessions := testProxy(t, []router.Route{{
-		Name:     "survival",
-		Hosts:    []string{"survival.example.com"},
-		Backends: []router.Backend{{Address: "127.0.0.1:1"}},
-	}}, nil)
+	proxyAddr, sessions := testProxy(t, routeTo("survival", "survival.example.com", "127.0.0.1:1"), nil)
 
 	conn := dial(t, proxyAddr)
 	if _, err := conn.Write(handshake("typo.example.com", mcproto.StateLogin)); err != nil {
@@ -521,11 +501,7 @@ func TestNoRouteForLoginClosesWithoutBackend(t *testing.T) {
 // path, which must fail closed rather than hang until the client gives up.
 func TestBackendDialFailureIsReported(t *testing.T) {
 	// Port 1 on loopback is not listening.
-	proxyAddr, sessions := testProxy(t, []router.Route{{
-		Name:     "dead",
-		Hosts:    []string{"dead.example.com"},
-		Backends: []router.Backend{{Address: "127.0.0.1:1"}},
-	}}, func(o *Options) { o.BackendDialTimeout = 500 * time.Millisecond })
+	proxyAddr, sessions := testProxy(t, routeTo("dead", "dead.example.com", "127.0.0.1:1"), func(o *Options) { o.BackendDialTimeout = 500 * time.Millisecond })
 
 	conn := dial(t, proxyAddr)
 	if _, err := conn.Write(handshake("dead.example.com", mcproto.StateLogin)); err != nil {
@@ -546,11 +522,7 @@ func TestBackendDialFailureIsReported(t *testing.T) {
 // TestSilentClientIsDropped checks the handshake deadline: an idle connection
 // must not hold a file descriptor indefinitely.
 func TestSilentClientIsDropped(t *testing.T) {
-	proxyAddr, sessions := testProxy(t, []router.Route{{
-		Name:     "survival",
-		Hosts:    []string{"survival.example.com"},
-		Backends: []router.Backend{{Address: "127.0.0.1:1"}},
-	}}, func(o *Options) { o.HandshakeTimeout = 200 * time.Millisecond })
+	proxyAddr, sessions := testProxy(t, routeTo("survival", "survival.example.com", "127.0.0.1:1"), func(o *Options) { o.HandshakeTimeout = 200 * time.Millisecond })
 
 	conn := dial(t, proxyAddr)
 	_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))

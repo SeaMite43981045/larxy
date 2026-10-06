@@ -28,6 +28,9 @@ import (
 var (
 	// ErrNoRoute means the requested hostname resolved to nothing.
 	ErrNoRoute = errors.New("proxy: no route for the requested hostname")
+	// ErrNoBackend means the route matched but every instance it names is
+	// disabled.
+	ErrNoBackend = errors.New("proxy: route has no enabled instance")
 	// ErrLegacyPing means a pre-1.7 client performed a server list ping.
 	ErrLegacyPing = errors.New("proxy: legacy server list ping")
 )
@@ -92,7 +95,11 @@ type Session struct {
 	Protocol  int32
 	NextState int32
 	Route     string
-	Backend   string
+	// Instance is the name of the backend that served the connection, and
+	// Backend its address. The name is what the panel groups by; the address is
+	// what an operator needs when something is wrong.
+	Instance string
+	Backend  string
 	// PlayerName is only known for logins, and only when the client chose to
 	// send it in time.
 	PlayerName string
@@ -116,6 +123,10 @@ func (s Session) Duration() time.Duration {
 type Server struct {
 	opts      Options
 	listeners []Listener
+
+	// registry tracks in-flight connections for the panel. It is internal
+	// because connection handling should not care who consumes the data.
+	registry *Registry
 
 	mu     sync.Mutex
 	opened []net.Listener
@@ -166,8 +177,14 @@ func New(opts Options, listeners []Listener) (*Server, error) {
 		opts.StatusVersionName = "larxy"
 	}
 
-	return &Server{opts: opts, listeners: listeners}, nil
+	return &Server{opts: opts, listeners: listeners, registry: NewRegistry()}, nil
 }
+
+// Sessions returns a snapshot of the in-flight connections, oldest first.
+func (s *Server) Sessions() []LiveConn { return s.registry.Snapshot(time.Now()) }
+
+// Totals returns the aggregate figures across in-flight connections.
+func (s *Server) Totals() Totals { return s.registry.Totals() }
 
 // ActiveConnections reports how many connections are being handled.
 func (s *Server) ActiveConnections() int64 { return s.active.Load() }
@@ -287,9 +304,15 @@ func (s *Server) handle(ctx context.Context, conn net.Conn, ln Listener) {
 		StartedAt:  time.Now(),
 	}
 
+	// tracked is set once the handshake has been decoded: only then is there
+	// anything worth reporting, since a connection that never gets that far has
+	// no host, no protocol and no route.
+	var tracked *Tracked
+
 	defer func() {
 		conn.Close()
 		sess.EndedAt = time.Now()
+		tracked.Release()
 		s.logSession(sess)
 		if s.opts.OnSession != nil {
 			s.opts.OnSession(sess)
@@ -338,6 +361,8 @@ func (s *Server) handle(ctx context.Context, conn net.Conn, ln Listener) {
 	sess.Protocol = hs.ProtocolVersion
 	sess.NextState = hs.NextState
 
+	tracked = s.registry.Track(sess.ClientAddr, sess.Host, sess.RawHost, hs.ProtocolVersion, hs.NextState)
+
 	route, ok := s.opts.Routes.Match(sess.Host)
 	if !ok && ln.DefaultRoute != "" {
 		route, ok = s.opts.Routes.ByName(ln.DefaultRoute)
@@ -361,18 +386,31 @@ func (s *Server) handle(ctx context.Context, conn net.Conn, ln Listener) {
 	}
 	sess.Route = route.Name
 
-	backend := s.opts.Routes.Pick(route)
-	sess.Backend = backend.Address
+	instance, ok := s.opts.Routes.Pick(route)
+	if !ok {
+		// Every instance of the route is disabled, which is a configuration
+		// state rather than a fault: report it the same way as an unreachable
+		// backend so an operator sees a message instead of a hang.
+		sess.Err = ErrNoBackend
+		s.opts.Logger.Warn("route has no enabled instance", "route", route.Name)
+		if hs.WantsStatus() {
+			s.serveOwnStatus(conn, fr, hs, s.opts.BackendDownMOTD)
+		}
+		return
+	}
+	sess.Instance = instance.Name
+	sess.Backend = instance.Address
+	tracked.SetRoute(route.Name, instance.Name, instance.Address)
 
 	dialCtx, cancel := context.WithTimeout(ctx, s.opts.BackendDialTimeout)
 	defer cancel()
 
 	var dialer net.Dialer
-	upstream, err := dialer.DialContext(dialCtx, "tcp", backend.Address)
+	upstream, err := dialer.DialContext(dialCtx, "tcp", instance.Address)
 	if err != nil {
-		sess.Err = fmt.Errorf("dial backend %s: %w", backend.Address, err)
-		s.opts.Logger.Warn("backend unreachable",
-			"route", route.Name, "backend", backend.Address, "error", err)
+		sess.Err = fmt.Errorf("dial instance %s at %s: %w", instance.Name, instance.Address, err)
+		s.opts.Logger.Warn("instance unreachable",
+			"route", route.Name, "instance", instance.Name, "address", instance.Address, "error", err)
 		if hs.WantsStatus() {
 			s.serveOwnStatus(conn, fr, hs, s.opts.BackendDownMOTD)
 		}
@@ -383,7 +421,7 @@ func (s *Server) handle(ctx context.Context, conn net.Conn, ln Listener) {
 	// The handshake is forwarded exactly as it arrived. Re-encoding it would drop
 	// anything larxy does not model — Forge's "\0FML3\0" token, for example —
 	// turning a working modded client into a mysterious failure.
-	if _, err := writeAll(upstream, handshakeFrame.Raw); err != nil {
+	if _, err := writeAll(tracked.UpWriter(upstream), handshakeFrame.Raw); err != nil {
 		sess.Err = fmt.Errorf("forward handshake: %w", err)
 		return
 	}
@@ -399,7 +437,7 @@ func (s *Server) handle(ctx context.Context, conn net.Conn, ln Listener) {
 		defer wg.Done()
 		// Errors here are the ordinary end of a session (EOF, reset), so they are
 		// recorded rather than logged as failures.
-		n, err := io.Copy(conn, upstream)
+		n, err := io.Copy(tracked.DownWriter(conn), upstream)
 		sess.BytesDown = n
 		if err != nil && sess.Err == nil {
 			sess.Err = err
@@ -407,7 +445,7 @@ func (s *Server) handle(ctx context.Context, conn net.Conn, ln Listener) {
 		halfCloseWrite(conn)
 	}()
 
-	sess.BytesUp = s.pumpClient(upstream, conn, fr, hs, &sess)
+	sess.BytesUp = s.pumpClient(upstream, conn, fr, hs, &sess, tracked)
 	halfCloseWrite(upstream)
 
 	wg.Wait()
@@ -421,7 +459,7 @@ func (s *Server) handle(ctx context.Context, conn net.Conn, ln Listener) {
 // plain copy — nothing is dropped and nothing is sent twice, because the copy
 // resumes from the buffered reader that owns those bytes rather than from the
 // socket.
-func (s *Server) pumpClient(backend net.Conn, client net.Conn, fr *mcproto.FrameReader, hs mcproto.Handshake, sess *Session) int64 {
+func (s *Server) pumpClient(backend net.Conn, client net.Conn, fr *mcproto.FrameReader, hs mcproto.Handshake, sess *Session, tracked *Tracked) int64 {
 	var written int64
 
 	if hs.WantsLogin() {
@@ -435,13 +473,14 @@ func (s *Server) pumpClient(backend net.Conn, client net.Conn, fr *mcproto.Frame
 		case err == nil:
 			if name, decErr := mcproto.DecodeLoginStart(frame); decErr == nil {
 				sess.PlayerName = name
+				tracked.SetPlayer(name)
 			} else {
 				// The stream is still perfectly forwardable; we simply do not
 				// learn the name. Worth a debug line, not an error.
 				s.opts.Logger.Debug("second client frame is not a login start",
 					"client_ip", sess.ClientAddr, "packet_id", frame.PacketID, "error", decErr)
 			}
-			n, wErr := writeAll(backend, frame.Raw)
+			n, wErr := writeAll(tracked.UpWriter(backend), frame.Raw)
 			written += n
 			if wErr != nil {
 				sess.Err = fmt.Errorf("forward login start: %w", wErr)
@@ -449,7 +488,7 @@ func (s *Server) pumpClient(backend net.Conn, client net.Conn, fr *mcproto.Frame
 			}
 		default:
 			if pending := fr.Pending(); len(pending) > 0 {
-				n, _ := writeAll(backend, pending)
+				n, _ := writeAll(tracked.UpWriter(backend), pending)
 				written += n
 			}
 			s.opts.Logger.Debug("login start not received",
@@ -463,7 +502,7 @@ func (s *Server) pumpClient(backend net.Conn, client net.Conn, fr *mcproto.Frame
 		}
 	}
 
-	n, err := io.Copy(backend, fr.Buffered())
+	n, err := io.Copy(tracked.UpWriter(backend), fr.Buffered())
 	written += n
 	if err != nil && sess.Err == nil {
 		sess.Err = err
@@ -559,6 +598,7 @@ func (s *Server) logSession(sess Session) {
 		"protocol", sess.Protocol,
 		"next_state", sess.NextState,
 		"route", sess.Route,
+		"instance", sess.Instance,
 		"backend", sess.Backend,
 		"player", sess.PlayerName,
 		"bytes_up", sess.BytesUp,

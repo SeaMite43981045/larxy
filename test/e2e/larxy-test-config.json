@@ -14,11 +14,27 @@
         "bind": "127.0.0.1:25565"
       }
     ],
+    "instances": [
+      {
+        "name": "paper",
+        "address": "127.0.0.1:25566",
+        "enabled": true,
+        "weight": 1,
+        "forwarding": "none",
+        "maintenance": false,
+        "maintenance_motd": "This server is under maintenance",
+        "motd_override": ""
+      }
+    ],
     "routes": [
       {
         "name": "paper",
-        "hosts": ["mc.larxy.test"],
-        "backends": [{ "address": "127.0.0.1:25566" }]
+        "hosts": [
+          "mc.larxy.test"
+        ],
+        "instances": [
+          "paper"
+        ]
       }
     ],
     "status_version_name": "larxy",

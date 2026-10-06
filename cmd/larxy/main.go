@@ -107,7 +107,7 @@ func run() error {
 
 	// The routing table is validated at startup, so a bad route fails the process
 	// rather than surfacing as a mysterious disconnect later.
-	routeTable, err := router.NewTable(cfg.Proxy.Routes)
+	routeTable, err := router.NewTable(cfg.Proxy.Instances, cfg.Proxy.Routes)
 	if err != nil {
 		return err
 	}
