@@ -161,6 +161,11 @@ type Proxy struct {
 	// BackendDownMOTD is shown when a route exists but its backend is
 	// unreachable.
 	BackendDownMOTD string `json:"backend_down_motd"`
+	// DeniedMOTD is shown to a client a route's own rules refuse. It is one value
+	// for every route: the rules say who is refused, and a per-route message would
+	// be a second thing to keep in step for no gain.
+	DeniedMOTD string `json:"denied_motd"`
+
 	// AnswerUnmatchedStatus makes an unmatched hostname that looks like a name
 	// (rather than a bare IP) receive a readable status response. A bare IP never
 	// does, so the proxy does not announce itself to port scanners.

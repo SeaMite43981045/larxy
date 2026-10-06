@@ -73,6 +73,7 @@ func Build(instances []store.InstanceRecord, routes []store.RouteRecord) (*route
 			Wildcards: rec.Wildcards,
 			Instances: rec.Instances,
 			LB:        rec.LB,
+			Access:    rec.Access,
 		})
 	}
 
@@ -106,6 +107,7 @@ func FromConfig(instances []router.Instance, routes []router.Route) ([]store.Ins
 			Wildcards: r.Wildcards,
 			Instances: r.Instances,
 			LB:        r.LB,
+			Access:    r.Access,
 		})
 	}
 	return ri, rr

@@ -50,11 +50,26 @@ func TestAllowListExemptsEverything(t *testing.T) {
 	}
 }
 
+func TestAllowListAdmitsOnlyWhatItNames(t *testing.T) {
+	c := newClock()
+	// An allow list admits what it names and refuses everything else. A list that did
+	// not refuse anything outside it would be an exemption list, not an allow list —
+	// and an operator locking a proxy down with one would find nothing had happened.
+	p := mustPolicy(t, Options{Allow: []string{"10.0.0.0/8"}}, c)
+
+	if d := p.Allow(netip.MustParseAddr("10.9.9.9")); !d.Allowed {
+		t.Errorf("an address inside the allow range was refused: %s", d.Reason)
+	}
+	if d := p.Allow(netip.MustParseAddr("11.1.2.3")); d.Allowed {
+		t.Error("an address outside the allow range was allowed")
+	}
+}
+
 func TestAllowListWinsOverDenyList(t *testing.T) {
 	c := newClock()
-	// The semantics the design settled on, and they have a sharp edge: an address
-	// covered by both lists is allowed, so a deny entry inside an allowed range is
-	// inert.
+	// The precedence the design settled on, and it has a sharp edge worth stating:
+	// an address covered by both lists is allowed, so a deny entry inside an allowed
+	// range is inert.
 	p := mustPolicy(t, Options{
 		Allow: []string{"10.0.0.0/8"},
 		Deny:  []string{"10.1.2.3"},
@@ -66,9 +81,11 @@ func TestAllowListWinsOverDenyList(t *testing.T) {
 	if d := p.Allow(netip.MustParseAddr("10.9.9.9")); !d.Allowed {
 		t.Errorf("an address inside the allow range was refused: %s", d.Reason)
 	}
-	// Outside the allow range, the deny entry is what matters.
-	if d := p.Allow(netip.MustParseAddr("11.1.2.3")); !d.Allowed {
-		t.Errorf("an unrelated address was refused: %s", d.Reason)
+	// And outside it, refused — by the allow list rather than the deny list. The
+	// deny entry is only reachable for addresses the allow list already admits,
+	// which is why putting it inside the allowed range is a mistake.
+	if d := p.Allow(netip.MustParseAddr("11.1.2.3")); d.Allowed {
+		t.Error("an address outside the allow range was allowed")
 	}
 }
 

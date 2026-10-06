@@ -184,6 +184,14 @@ func run() error {
 		return err
 	}
 
+	// A refusal needs a reason the player can read. Falling back to a built-in keeps
+	// an unconfigured proxy from answering with an empty message, which a client
+	// shows as a protocol error rather than as an explanation.
+	deniedMOTD := strings.TrimSpace(cfg.Proxy.DeniedMOTD)
+	if deniedMOTD == "" {
+		deniedMOTD = access.DefaultDenyMessage()
+	}
+
 	timeouts := cfg.DataPlaneTimeouts()
 	dataPlane, err := proxy.New(proxy.Options{
 		Routes:                holder,
@@ -194,6 +202,7 @@ func run() error {
 		StatusExchangeTimeout: timeouts.StatusExchange,
 		StatusVersionName:     cfg.Proxy.StatusVersionName,
 		UnmatchedMOTD:         cfg.Proxy.UnmatchedMOTD,
+		DeniedMOTD:            deniedMOTD,
 		BackendDownMOTD:       cfg.Proxy.BackendDownMOTD,
 		AnswerUnmatchedStatus: cfg.Proxy.AnswerUnmatchedStatus,
 		Access:                accessPolicy,

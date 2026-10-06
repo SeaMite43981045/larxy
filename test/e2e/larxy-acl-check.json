@@ -1,0 +1,39 @@
+{
+  "panel": {
+    "bind": "127.0.0.1:23069"
+  },
+  "database": {
+    "path": "data/larxy-acl-check.db"
+  },
+  "log": {
+    "level": "info"
+  },
+  "proxy": {
+    "listeners": [
+      {
+        "bind": "127.0.0.1:25580"
+      }
+    ],
+    "instances": [
+      {
+        "name": "paper",
+        "address": "127.0.0.1:25566",
+        "enabled": true,
+        "weight": 1,
+        "forwarding": "none"
+      }
+    ],
+    "routes": [
+      {
+        "name": "seed",
+        "hosts": ["seed.larxy.test"],
+        "instances": ["paper"]
+      }
+    ],
+    "status_version_name": "larxy",
+    "unmatched_motd": "No larxy route for this address",
+    "backend_down_motd": "This backend is currently unavailable",
+    "denied_motd": "larxy ACL test denial",
+    "answer_unmatched_status": true
+  }
+}

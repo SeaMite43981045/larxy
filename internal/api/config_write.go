@@ -45,6 +45,20 @@ type routeRequest struct {
 	Wildcards *[]string `json:"wildcards"`
 	Instances *[]string `json:"instances"`
 	LB        *string   `json:"lb"`
+
+	// Access is a pointer to a pointer-free struct, so a request that omits it
+	// leaves the stored rules alone while one that sends an empty object clears
+	// them. Without that distinction, a panel that does not know about the field
+	// would wipe it on every edit.
+	Access *accessRequest `json:"access"`
+}
+
+// accessRequest is a route's own rules as the panel sends them.
+type accessRequest struct {
+	AllowIPs   *[]string `json:"allow_ips"`
+	DenyIPs    *[]string `json:"deny_ips"`
+	AllowNames *[]string `json:"allow_names"`
+	DenyNames  *[]string `json:"deny_names"`
 }
 
 // recordFrom turns an instance in the running configuration back into a stored
@@ -70,6 +84,7 @@ func routeRecordFrom(r *router.Route) store.RouteRecord {
 		Wildcards: append([]string{}, r.Wildcards...),
 		Instances: append([]string{}, r.Instances...),
 		LB:        r.LB,
+		Access:    r.Access,
 	}
 }
 
@@ -110,6 +125,22 @@ func applyRouteRequest(rec *store.RouteRecord, req *routeRequest) {
 	if req.LB != nil {
 		rec.LB = *req.LB
 	}
+	if req.Access != nil {
+		// Each list is replaced only when it is present, so a panel edit that
+		// touches one list cannot silently drop the others.
+		if req.Access.AllowIPs != nil {
+			rec.Access.AllowIPs = *req.Access.AllowIPs
+		}
+		if req.Access.DenyIPs != nil {
+			rec.Access.DenyIPs = *req.Access.DenyIPs
+		}
+		if req.Access.AllowNames != nil {
+			rec.Access.AllowNames = *req.Access.AllowNames
+		}
+		if req.Access.DenyNames != nil {
+			rec.Access.DenyNames = *req.Access.DenyNames
+		}
+	}
 }
 
 // writeConfigError maps a configuration failure to a status the caller can act
@@ -133,6 +164,7 @@ func (s *Server) writeConfigError(w http.ResponseWriter, err error) {
 		})
 
 	case errors.As(err, new(*store.UnknownInstanceError)),
+		errors.As(err, new(*store.InvalidRuleError)),
 		errors.As(err, new(*configsvc.ValidationError)):
 		writeError(w, s.logger, http.StatusBadRequest, err.Error())
 

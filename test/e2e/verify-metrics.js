@@ -135,13 +135,17 @@ async function waitForSamples(range) {
 }
 
 /**
- * Waits until the counters have grown past a baseline, or gives up.
+ * Waits until the counters have grown by at least what the traffic should produce,
+ * or gives up.
  *
- * The assertion has to be about growth rather than about a total: earlier suites
- * leave samples of their own in the same window, and summing the window would count
- * their traffic as this test's.
+ * Two things make "any growth" the wrong condition. The assertion has to be about
+ * growth rather than a total, because earlier suites leave samples in the same
+ * window; and waiting for only one counter to move is not enough, because the two
+ * pings land in an interval the login has not finished in. Returning on the first
+ * flush would then read a window that contains the pings and not the login, and
+ * the connection assertion would fail on a proxy that was working.
  */
-async function waitForGrowth(baseline) {
+async function waitForGrowth(baseline, want) {
   let last = null
   for (let i = 0; i < 60; i++) {
     const res = await api('/api/metrics?range=1h')
@@ -151,7 +155,12 @@ async function waitForGrowth(baseline) {
       return null
     }
     const now = totals(res.body)
-    if (now.connections > baseline.connections || now.pings > baseline.pings) return res.body
+    if (
+      now.connections >= baseline.connections + want.connections &&
+      now.pings >= baseline.pings + want.pings
+    ) {
+      return res.body
+    }
     await new Promise((r) => setTimeout(r, 1000))
   }
   // Say what was actually seen rather than only that nothing was.
@@ -184,7 +193,9 @@ async function main() {
   await ping(HOST)
 
   // The interval is ten seconds, so this has to wait for a tick.
-  const payload = await waitForGrowth(baseline)
+  // The two pings and the one login the traffic above should have produced. Both
+  // thresholds, so a flush that caught only the pings cannot end the wait.
+  const payload = await waitForGrowth(baseline, { connections: 1, pings: 2 })
   checkThat('samples appeared', payload !== null, payload)
   if (payload === null) {
     // Everything below reads the payload, so failing here has to stop rather than

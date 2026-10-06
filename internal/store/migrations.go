@@ -24,6 +24,7 @@ var migrations = []migration{
 	migration0003RBAC,
 	migration0004SessionLogs,
 	migration0005MetricSamples,
+	migration0006RouteRules,
 }
 
 // migrate applies every migration that has not been applied yet. Each migration

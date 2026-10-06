@@ -84,6 +84,14 @@ type Options struct {
 
 	// StatusVersionName is the version string in responses the proxy generates.
 	StatusVersionName string
+	// DeniedMOTD is shown to a client a route's own rules refuse.
+	//
+	// A denied status ping is answered rather than dropped. The hostname exists and
+	// the client asked politely; a dead socket would look like a broken proxy and
+	// send the operator looking in the wrong place. A denied login is refused with
+	// the same text.
+	DeniedMOTD string
+
 	// UnmatchedMOTD is shown when a hostname resolves to no route.
 	UnmatchedMOTD string
 	// BackendDownMOTD is shown when a route exists but no backend answers.
@@ -286,6 +294,22 @@ func (s *Server) Addrs() []string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return append([]string(nil), s.addrs...)
+}
+
+// denyRoute answers a client the route's rules refuse.
+//
+// A status ping gets a status response rather than a closed socket, so the entry
+// stays in the client's server list with a message that explains itself. A login
+// gets the same text as a login disconnect, which is the only place a client is
+// shown a reason before it is in the world.
+func (s *Server) denyRoute(conn net.Conn, fr *mcproto.FrameReader, hs mcproto.Handshake) {
+	if hs.WantsStatus() {
+		// No instance was chosen and none will be, so there is no backend status to
+		// report and the response falls back to larxy's own version.
+		s.serveOwnStatus(conn, fr, hs, s.opts.DeniedMOTD, nil)
+		return
+	}
+	s.refuseLogin(conn, hs, s.opts.DeniedMOTD)
 }
 
 // admit consults the access policy, if one is configured.
@@ -538,6 +562,24 @@ func (s *Server) handle(ctx context.Context, conn net.Conn, ln Listener) {
 	}
 	sess.Route = route.Name
 
+	// The route's own rules are checked before an instance is chosen, so a refused
+	// client cannot even learn which backend would have served it.
+	//
+	// The address here is the socket peer, which is the client: larxy only ever sends
+	// PROXY protocol headers, never accepts them, so there is no forwarded address
+	// that could disagree with it.
+	if clientAddr, ok := remoteAddr(conn); ok {
+		if decision := route.AllowsAddress(clientAddr); !decision.Allowed {
+			sess.Err = ErrRefused
+			reason := "route " + route.Name + ": " + decision.Reason
+			s.opts.Logger.Info("connection refused by the route's rules",
+				"route", route.Name, "client_ip", sess.ClientAddr, "host", sess.Host,
+				"reason", reason)
+			s.denyRoute(conn, fr, hs)
+			return
+		}
+	}
+
 	// Prefer an instance the probe last found reachable. If none is, fall back to
 	// any serving instance rather than refusing to route: a false negative from the
 	// probe must not take a working route down, and a route whose backends are all
@@ -606,7 +648,8 @@ func (s *Server) handle(ctx context.Context, conn net.Conn, ln Listener) {
 		loginForwarded bool
 	)
 	needsName := instance.Forwarding == router.ForwardBungeeLegacy ||
-		(s.opts.Access != nil && s.opts.Access.HasNameRules())
+		(s.opts.Access != nil && s.opts.Access.HasNameRules()) ||
+		route.HasNameRules()
 	if needsName && hs.WantsLogin() {
 		raw, readErr := s.readLoginStart(conn, fr, &sess, tracked)
 		if readErr != nil {
@@ -619,12 +662,23 @@ func (s *Server) handle(ctx context.Context, conn net.Conn, ln Listener) {
 		loginStart = raw
 		loginForwarded = true
 
+		// The global name rules and the route's own both have to admit the player,
+		// for the same reason the address rules do: the route layer narrows.
 		if decision := s.admitName(sess.PlayerName); !decision.Allowed {
 			sess.Err = ErrRefused
 			s.opts.Logger.Info("connection refused",
 				"client_ip", sess.ClientAddr, "host", sess.Host,
 				"player", sess.PlayerName, "reason", decision.Reason)
 			s.refuseLogin(conn, hs, s.opts.Access.DenyMessage())
+			return
+		}
+		if decision := route.AllowsName(sess.PlayerName); !decision.Allowed {
+			sess.Err = ErrRefused
+			reason := "route " + route.Name + ": " + decision.Reason
+			s.opts.Logger.Info("connection refused by the route's rules",
+				"route", route.Name, "client_ip", sess.ClientAddr, "host", sess.Host,
+				"player", sess.PlayerName, "reason", reason)
+			s.refuseLogin(conn, hs, s.opts.DeniedMOTD)
 			return
 		}
 	}

@@ -66,13 +66,36 @@ onMounted(() => {
  * awkward. Whether a name is a wildcard is decided by its leading "*." rather than
  * by a second field, because that is how an operator thinks about it.
  */
-const form = reactive({ name: '', hostLines: '', targets: [] as string[] })
+const form = reactive({
+  name: '',
+  hostLines: '',
+  targets: [] as string[],
+  // The rule lists are edited the same way as the hosts: one entry per line,
+  // because the common edit is adding or removing one.
+  allowIPLines: '',
+  denyIPLines: '',
+  allowNameLines: '',
+  denyNameLines: '',
+})
+
+/** Splits a textarea into trimmed, non-empty lines. */
+function lines(value: string): string[] {
+  return value.split('\n').map((line) => line.trim()).filter(Boolean)
+}
 const dialogOpen = ref(false)
 const editing = ref<string | null>(null)
 
 function openCreate(): void {
   editing.value = null
-  Object.assign(form, { name: '', hostLines: '', targets: [] })
+  Object.assign(form, {
+    name: '',
+    hostLines: '',
+    targets: [],
+    allowIPLines: '',
+    denyIPLines: '',
+    allowNameLines: '',
+    denyNameLines: '',
+  })
   dialogOpen.value = true
 }
 
@@ -82,6 +105,11 @@ function openEdit(route: RouteView): void {
     name: route.name,
     hostLines: [...route.hosts, ...route.wildcards].join('\n'),
     targets: [...route.instances],
+    // An older route, or one written by hand, may have no access field at all.
+    allowIPLines: (route.access?.allow_ips ?? []).join('\n'),
+    denyIPLines: (route.access?.deny_ips ?? []).join('\n'),
+    allowNameLines: (route.access?.allow_names ?? []).join('\n'),
+    denyNameLines: (route.access?.deny_names ?? []).join('\n'),
   })
   dialogOpen.value = true
 }
@@ -100,6 +128,14 @@ function splitHosts(): { hosts: string[]; wildcards: string[] } {
 
 async function submit(): Promise<void> {
   const { hosts, wildcards } = splitHosts()
+  // Every list is sent, including the empty ones: emptying a list is how a rule is
+  // removed, and omitting it would leave the old one in place.
+  const access = {
+    allow_ips: lines(form.allowIPLines),
+    deny_ips: lines(form.denyIPLines),
+    allow_names: lines(form.allowNameLines),
+    deny_names: lines(form.denyNameLines),
+  }
   try {
     if (editing.value === null) {
       const res = await createRoute({
@@ -107,6 +143,7 @@ async function submit(): Promise<void> {
         hosts,
         wildcards,
         instances: form.targets,
+        access,
       })
       routes.value = res.routes
       message.success(t('routes.created'))
@@ -115,6 +152,7 @@ async function submit(): Promise<void> {
         hosts,
         wildcards,
         instances: form.targets,
+        access,
       })
       routes.value = res.routes
       message.success(t('routes.saved'))
@@ -133,6 +171,18 @@ async function remove(route: RouteView): Promise<void> {
   } catch (error) {
     message.error(error instanceof Error ? error.message : String(error))
   }
+}
+
+/** How many access rules a route has, for the list marker. */
+function ruleCount(route: RouteView): number {
+  const access = route.access
+  if (!access) return 0
+  return (
+    (access.allow_ips?.length ?? 0) +
+    (access.deny_ips?.length ?? 0) +
+    (access.allow_names?.length ?? 0) +
+    (access.deny_names?.length ?? 0)
+  )
 }
 
 function canEdit(route: RouteView): boolean {
@@ -192,7 +242,19 @@ function canEdit(route: RouteView): boolean {
                   {{ pattern }}
                 </div>
               </td>
-              <td class="mono muted">{{ route.instances.join(', ') }}</td>
+              <td class="mono muted">
+                {{ route.instances.join(', ') }}
+                <!--
+                  A route with rules looks different from one without: the rules
+                  are not visible anywhere else in this table, and "why can this
+                  player not connect" is answered here first.
+                -->
+                <div v-if="ruleCount(route) > 0" class="faint" style="font-size: 11px">
+                  <n-tag size="tiny" :bordered="false" type="warning">
+                    {{ t('routes.rulesCount', { n: ruleCount(route) }) }}
+                  </n-tag>
+                </div>
+              </td>
               <td class="num">{{ route.players }}</td>
               <td class="num">
                 <n-tag
@@ -266,6 +328,63 @@ function canEdit(route: RouteView): boolean {
                 :placeholder="t('routes.targetsPlaceholder')"
               />
             </label>
+
+            <!--
+              The access rules. Four textareas rather than a nested editor: each
+              list is short, and the two pairs read the same way as the hosts field
+              above. The hint states the precedence, because "which list wins" is
+              the one thing about this form that cannot be guessed from the labels.
+            -->
+            <div class="rules">
+              <div class="rules-title">{{ t('routes.accessTitle') }}</div>
+              <span class="faint" style="font-size: 11px">{{ t('routes.accessHint') }}</span>
+              <div class="rules-grid">
+                <label class="field">
+                  {{ t('routes.allowIPs') }}
+                  <n-input
+                    v-model:value="form.allowIPLines"
+                    type="textarea"
+                    size="small"
+                    class="mono"
+                    :autosize="{ minRows: 2, maxRows: 5 }"
+                    :placeholder="t('routes.rulePlaceholderIP')"
+                  />
+                </label>
+                <label class="field">
+                  {{ t('routes.denyIPs') }}
+                  <n-input
+                    v-model:value="form.denyIPLines"
+                    type="textarea"
+                    size="small"
+                    class="mono"
+                    :autosize="{ minRows: 2, maxRows: 5 }"
+                    :placeholder="t('routes.rulePlaceholderIP')"
+                  />
+                </label>
+                <label class="field">
+                  {{ t('routes.allowNames') }}
+                  <n-input
+                    v-model:value="form.allowNameLines"
+                    type="textarea"
+                    size="small"
+                    class="mono"
+                    :autosize="{ minRows: 2, maxRows: 5 }"
+                    :placeholder="t('routes.rulePlaceholderName')"
+                  />
+                </label>
+                <label class="field">
+                  {{ t('routes.denyNames') }}
+                  <n-input
+                    v-model:value="form.denyNameLines"
+                    type="textarea"
+                    size="small"
+                    class="mono"
+                    :autosize="{ minRows: 2, maxRows: 5 }"
+                    :placeholder="t('routes.rulePlaceholderName')"
+                  />
+                </label>
+              </div>
+            </div>
           </n-space>
         </div>
         <footer>
@@ -299,6 +418,26 @@ function canEdit(route: RouteView): boolean {
   gap: 5px;
   font-size: 11.5px;
   color: var(--text-2);
+}
+
+.rules {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding-top: 4px;
+  border-top: 1px solid var(--border);
+}
+
+.rules-title {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.rules-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
 }
 
 /* Deliberately not .card: that class sets overflow:hidden, and a select inside

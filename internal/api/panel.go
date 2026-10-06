@@ -1,6 +1,7 @@
 package api
 
 import (
+	"github.com/SeaMite43981045/larxy/internal/access"
 	"net/http"
 	"time"
 
@@ -216,6 +217,10 @@ type RouteView struct {
 	Wildcards []string `json:"wildcards"`
 	Instances []string `json:"instances"`
 	LB        string   `json:"lb"`
+	// Access is the route's own rules, sent so the editor can show them. A native
+	// field rather than a nested one, because it is also what the write path
+	// accepts.
+	Access access.Rules `json:"access"`
 
 	counters
 	// EnabledInstances counts instances that are currently able to receive
@@ -292,11 +297,19 @@ func (s *Server) routeViews(actor *rbac.Principal) ([]RouteView, map[string]*cou
 			continue
 		}
 		view := RouteView{
-			Name:             r.Name,
-			Hosts:            nonNilStrings(r.Hosts),
-			Wildcards:        nonNilStrings(r.Wildcards),
-			Instances:        nonNilStrings(r.Instances),
-			LB:               r.LB,
+			Name:      r.Name,
+			Hosts:     nonNilStrings(r.Hosts),
+			Wildcards: nonNilStrings(r.Wildcards),
+			Instances: nonNilStrings(r.Instances),
+			LB:        r.LB,
+			// Empty lists rather than null, so the editor can bind to them without a
+			// nil check on every field.
+			Access: access.Rules{
+				AllowIPs:   nonNilStrings(r.Access.AllowIPs),
+				DenyIPs:    nonNilStrings(r.Access.DenyIPs),
+				AllowNames: nonNilStrings(r.Access.AllowNames),
+				DenyNames:  nonNilStrings(r.Access.DenyNames),
+			},
 			EnabledInstances: len(table.RouteInstances(r)),
 		}
 		if c := byRoute[r.Name]; c != nil {

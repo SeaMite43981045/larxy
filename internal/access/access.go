@@ -24,14 +24,9 @@ const maxTrackedAddresses = 8192
 //
 // It is safe for concurrent use.
 type Policy struct {
-	allow []netip.Prefix
-	deny  []netip.Prefix
-
-	// Player names, matched case-insensitively. Minecraft treats names as
-	// case-insensitive for uniqueness, so a rule that was case-sensitive would
-	// admit "notch" while the server considered it the same account as "Notch".
-	allowNames map[string]struct{}
-	denyNames  map[string]struct{}
+	// rules are the global address and name rules. A route can add its own, and
+	// both layers have to admit a connection.
+	rules *RuleSet
 	// denyMessage is what a refused player is told.
 	denyMessage string
 
@@ -120,13 +115,16 @@ func New(opts Options, now func() time.Time) (*Policy, error) {
 		states:              make(map[netip.Addr]*state),
 	}
 
-	var err error
-	if p.allow, err = parsePrefixes("access.allow", opts.Allow); err != nil {
-		return nil, err
+	rules, err := CompileRules(Rules{
+		AllowIPs:   opts.Allow,
+		DenyIPs:    opts.Deny,
+		AllowNames: opts.AllowNames,
+		DenyNames:  opts.DenyNames,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("access: %w", err)
 	}
-	if p.deny, err = parsePrefixes("access.deny", opts.Deny); err != nil {
-		return nil, err
-	}
+	p.rules = rules
 
 	// A rate without a burst would admit one connection and then refuse forever,
 	// which is never what someone means by setting it.
@@ -149,8 +147,6 @@ func New(opts Options, now func() time.Time) (*Policy, error) {
 		return nil, fmt.Errorf("access: ban_after_strikes is set but ban_minutes is 0, so a ban would expire at once")
 	}
 
-	p.allowNames = nameSet(opts.AllowNames)
-	p.denyNames = nameSet(opts.DenyNames)
 	p.denyMessage = strings.TrimSpace(opts.DenyMessage)
 	if p.denyMessage == "" {
 		p.denyMessage = defaultDenyMessage
@@ -161,30 +157,14 @@ func New(opts Options, now func() time.Time) (*Policy, error) {
 	return p, nil
 }
 
-// defaultDenyMessage is what a refused player is told when nothing is configured.
-const defaultDenyMessage = "You are not allowed on this server."
-
-// nameSet folds names for case-insensitive lookup.
-func nameSet(names []string) map[string]struct{} {
-	if len(names) == 0 {
-		return nil
-	}
-	out := make(map[string]struct{}, len(names))
-	for _, name := range names {
-		trimmed := strings.TrimSpace(name)
-		if trimmed == "" {
-			continue
-		}
-		out[strings.ToLower(trimmed)] = struct{}{}
-	}
-	return out
-}
-
 // HasNameRules reports whether a player name could be refused, which is what
 // tells the data plane whether it must read a login start before dialling a
 // backend.
 func (p *Policy) HasNameRules() bool {
-	return len(p.allowNames) > 0 || len(p.denyNames) > 0
+	if p == nil {
+		return false
+	}
+	return p.rules.HasNameRules()
 }
 
 // DenyMessage is the reason a refused player is given.
@@ -200,52 +180,11 @@ func (p *Policy) DenyMessage() string {
 // It is a separate question from Allow and is asked later, because a name is only
 // known once the login start has arrived — which is after the handshake the address
 // rules are applied at.
-//
-// The allow list wins over the deny list, as it does for addresses.
 func (p *Policy) AllowName(name string) Decision {
 	if p == nil {
 		return Decision{Allowed: true}
 	}
-	key := strings.ToLower(name)
-
-	if len(p.allowNames) > 0 {
-		if _, ok := p.allowNames[key]; ok {
-			return Decision{Allowed: true}
-		}
-		// With an allow list configured, a name that is not on it is refused. That
-		// is the only reading of an allow list that means anything.
-		return Decision{Allowed: false, Reason: "the player name is not on the allow list"}
-	}
-	if _, ok := p.denyNames[key]; ok {
-		return Decision{Allowed: false, Reason: "the player name is on the deny list"}
-	}
-	return Decision{Allowed: true}
-}
-
-func parsePrefixes(field string, values []string) ([]netip.Prefix, error) {
-	out := make([]netip.Prefix, 0, len(values))
-	for _, raw := range values {
-		value := strings.TrimSpace(raw)
-		if value == "" {
-			continue
-		}
-		// A bare address is a single-host prefix, which is the only reading of
-		// "1.2.3.4" that makes sense in a list of ranges.
-		if !strings.Contains(value, "/") {
-			addr, err := netip.ParseAddr(value)
-			if err != nil {
-				return nil, fmt.Errorf("%s: %q is neither an IP address nor a CIDR block", field, raw)
-			}
-			out = append(out, netip.PrefixFrom(addr, addr.BitLen()))
-			continue
-		}
-		prefix, err := netip.ParsePrefix(value)
-		if err != nil {
-			return nil, fmt.Errorf("%s: %q is not a CIDR block", field, raw)
-		}
-		out = append(out, prefix.Masked())
-	}
-	return out, nil
+	return p.rules.AllowName(name)
 }
 
 // Decision is the outcome of asking whether a connection may proceed.
@@ -253,15 +192,6 @@ type Decision struct {
 	Allowed bool
 	// Reason explains a refusal, or an exemption, for the log line.
 	Reason string
-}
-
-func contains(prefixes []netip.Prefix, addr netip.Addr) bool {
-	for _, prefix := range prefixes {
-		if prefix.Contains(addr) {
-			return true
-		}
-	}
-	return false
 }
 
 // Allow decides whether a connection from addr may proceed, and counts it if so.
@@ -282,17 +212,18 @@ func (p *Policy) Allow(addr netip.Addr) Decision {
 		return Decision{Allowed: false, Reason: "too many distinct addresses are being tracked"}
 	}
 
-	// The allow list is checked first and exempts the address from everything
-	// below, which is the point of listing your own monitoring or a trusted
-	// upstream. It also means an address on both lists is allowed: the lists are
-	// not a tie-break, and the allow list wins.
-	if contains(p.allow, addr) {
+	// The global rules decide first. An address the allow list admits is also
+	// exempt from everything below, which is the point of listing your own
+	// monitoring or a trusted upstream. That exemption belongs to the global list
+	// alone: a route's allow list says who may reach that route, not who is
+	// trusted enough to skip the limits.
+	if decision := p.rules.AllowAddress(addr); !decision.Allowed {
+		return Decision{Allowed: false, Reason: "refused by a global address rule: " + decision.Reason}
+	}
+	if p.rules.exemptFromLimits(addr) {
 		st.conns++
 		p.total++
 		return Decision{Allowed: true, Reason: "exempt from limits by an allow rule"}
-	}
-	if contains(p.deny, addr) {
-		return Decision{Allowed: false, Reason: "refused by an address rule"}
 	}
 
 	if !st.bannedTill.IsZero() {

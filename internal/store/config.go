@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"github.com/SeaMite43981045/larxy/internal/access"
 	"strings"
 	"time"
 )
@@ -31,6 +32,7 @@ type RouteRecord struct {
 	Wildcards []string
 	Instances []string
 	LB        string
+	Access    access.Rules
 }
 
 // Querier is the subset of database/sql that these functions need, so the same
@@ -40,6 +42,22 @@ type Querier interface {
 	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
 	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
 }
+
+// InvalidRuleError reports that a route's access rules cannot be parsed.
+//
+// It is a type rather than a plain error so the API can answer 400. A rule the
+// caller typed wrong is the caller's to fix; reporting it as a server fault sends
+// them looking for a bug that is not there.
+type InvalidRuleError struct {
+	Route string
+	Err   error
+}
+
+func (e *InvalidRuleError) Error() string {
+	return fmt.Sprintf("route %q access rules: %v", e.Route, e.Err)
+}
+
+func (e *InvalidRuleError) Unwrap() error { return e.Err }
 
 // InUseError reports that an instance cannot be deleted because routes still
 // reference it. Carrying the names lets the panel say which ones.
@@ -194,11 +212,61 @@ func loadRoutes(ctx context.Context, q Querier) ([]RouteRecord, error) {
 		if err != nil {
 			return nil, err
 		}
+		// Read after the outer rows are closed, like the two above: the driver holds a
+		// single connection, so a query nested inside an open result set deadlocks.
+		rules, err := loadRouteRules(ctx, q, records[i].Name)
+		if err != nil {
+			return nil, err
+		}
 		records[i].Hosts = hosts
 		records[i].Wildcards = wildcards
 		records[i].Instances = targets
+		records[i].Access = rules
 	}
 	return records, nil
+}
+
+// loadRouteRules reads a route's own access rules, grouped by kind.
+func loadRouteRules(ctx context.Context, q Querier, route string) (access.Rules, error) {
+	rules := access.Rules{
+		AllowIPs:   []string{},
+		DenyIPs:    []string{},
+		AllowNames: []string{},
+		DenyNames:  []string{},
+	}
+
+	rows, err := q.QueryContext(ctx,
+		`SELECT kind, value FROM route_rules WHERE route_name = ? ORDER BY kind, position`, route)
+	if err != nil {
+		return rules, fmt.Errorf("load rules for route %q: %w", route, err)
+	}
+	defer rows.Close()
+
+	for rows.Next() {
+		var kind, value string
+		if err := rows.Scan(&kind, &value); err != nil {
+			return rules, fmt.Errorf("scan rule for route %q: %w", route, err)
+		}
+		switch kind {
+		case "allow_ip":
+			rules.AllowIPs = append(rules.AllowIPs, value)
+		case "deny_ip":
+			rules.DenyIPs = append(rules.DenyIPs, value)
+		case "allow_name":
+			rules.AllowNames = append(rules.AllowNames, value)
+		case "deny_name":
+			rules.DenyNames = append(rules.DenyNames, value)
+		default:
+			// An unknown kind means a newer version wrote it, or someone edited the
+			// database. Refusing to start would be worse than ignoring a rule this
+			// build cannot enforce, but it must not be silent.
+			return rules, fmt.Errorf("route %q has an unknown rule kind %q", route, kind)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return rules, fmt.Errorf("load rules for route %q: %w", route, err)
+	}
+	return rules, nil
 }
 
 func loadRouteHosts(ctx context.Context, q Querier, route string) (hosts, wildcards []string, err error) {
@@ -314,6 +382,18 @@ func DeleteInstance(ctx context.Context, q Querier, name string) error {
 
 // UpsertRoute creates or replaces a route, including its hosts and targets.
 func UpsertRoute(ctx context.Context, q Querier, rec RouteRecord) error {
+	// Validated before anything is written, not merely inside the transaction. A
+	// caller that passes its own connection rather than a transaction would otherwise
+	// be left with a route row whose rules were refused — a half-written route that
+	// then points at no instance.
+	//
+	// It is checked here as well as when the table is built, so an unparseable rule
+	// is refused at the point it is written rather than becoming a configuration
+	// error that stops the next reload.
+	if err := access.ValidateRules(rec.Access); err != nil {
+		return &InvalidRuleError{Route: rec.Name, Err: err}
+	}
+
 	now := time.Now().Unix()
 	if _, err := q.ExecContext(ctx, `
 		INSERT INTO routes (name, lb, created_at, updated_at)
@@ -350,6 +430,36 @@ func UpsertRoute(ctx context.Context, q Querier, rec RouteRecord) error {
 		return err
 	} else if len(missing) > 0 {
 		return &UnknownInstanceError{Route: rec.Name, Missing: missing}
+	}
+
+	// Replace rather than merge, as with the hosts: the caller supplies the complete
+	// rule, and a removed entry has to disappear.
+	if _, err := q.ExecContext(ctx, `DELETE FROM route_rules WHERE route_name = ?`, rec.Name); err != nil {
+		return fmt.Errorf("clear rules for route %q: %w", rec.Name, err)
+	}
+	for _, group := range []struct {
+		kind   string
+		values []string
+	}{
+		{"allow_ip", rec.Access.AllowIPs},
+		{"deny_ip", rec.Access.DenyIPs},
+		{"allow_name", rec.Access.AllowNames},
+		{"deny_name", rec.Access.DenyNames},
+	} {
+		position := 0
+		for _, value := range group.values {
+			trimmed := strings.TrimSpace(value)
+			if trimmed == "" {
+				continue
+			}
+			if _, err := q.ExecContext(ctx,
+				`INSERT INTO route_rules (route_name, kind, value, position) VALUES (?, ?, ?, ?)
+				 ON CONFLICT(route_name, kind, value) DO UPDATE SET position = excluded.position`,
+				rec.Name, group.kind, trimmed, position); err != nil {
+				return fmt.Errorf("insert %s rule %q for route %q: %w", group.kind, trimmed, rec.Name, err)
+			}
+			position++
+		}
 	}
 
 	if _, err := q.ExecContext(ctx, `DELETE FROM route_instances WHERE route_name = ?`, rec.Name); err != nil {

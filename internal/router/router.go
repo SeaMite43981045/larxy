@@ -9,7 +9,9 @@ package router
 
 import (
 	"fmt"
+	"github.com/SeaMite43981045/larxy/internal/access"
 	"net"
+	"net/netip"
 	"sort"
 	"strings"
 	"sync/atomic"
@@ -119,6 +121,34 @@ type Route struct {
 	// "round_robin" are equivalent today; health-aware selection arrives with the
 	// health checker.
 	LB string `json:"lb"`
+
+	// Access narrows who may use this route, on top of the global rules.
+	//
+	// Both layers have to admit a connection: a global allow does not override a
+	// route deny, and a route allow does not override a global deny. The route
+	// layer can only narrow, which is what makes it comprehensible — reading the
+	// route tells you who can reach it without also having to read the global list.
+	Access access.Rules `json:"access"`
+
+	// rules is Access, compiled once when the table is built rather than parsed on
+	// every connection.
+	rules *access.RuleSet
+}
+
+// AllowsAddress reports whether the route's own rules admit an address.
+func (r *Route) AllowsAddress(addr netip.Addr) access.Decision {
+	return r.rules.AllowAddress(addr)
+}
+
+// AllowsName reports whether the route's own rules admit a player name.
+func (r *Route) AllowsName(name string) access.Decision {
+	return r.rules.AllowName(name)
+}
+
+// HasNameRules reports whether this route could refuse a player by name, which is
+// what tells the data plane it must read a login start before dialling.
+func (r *Route) HasNameRules() bool {
+	return r.rules.HasNameRules()
 }
 
 // wildcard is a pre-parsed "*.example.com" suffix rule.
@@ -205,7 +235,21 @@ func NewTable(instances []Instance, routes []Route) (*Table, error) {
 			Wildcards: append([]string(nil), src.Wildcards...),
 			Instances: append([]string(nil), src.Instances...),
 			LB:        src.LB,
+			Access: access.Rules{
+				AllowIPs:   append([]string(nil), src.Access.AllowIPs...),
+				DenyIPs:    append([]string(nil), src.Access.DenyIPs...),
+				AllowNames: append([]string(nil), src.Access.AllowNames...),
+				DenyNames:  append([]string(nil), src.Access.DenyNames...),
+			},
 		}
+
+		// Compiled here, so an unparseable rule is a configuration error rather than a
+		// surprise on the connection it was meant to decide.
+		rules, err := access.CompileRules(r.Access)
+		if err != nil {
+			return nil, fmt.Errorf("router: route %q access rules: %w", src.Name, err)
+		}
+		r.rules = rules
 
 		if strings.TrimSpace(r.Name) == "" {
 			return nil, fmt.Errorf("router: route %d has no name", i+1)

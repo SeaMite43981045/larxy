@@ -142,6 +142,15 @@ const enUS: typeof zhCN = {
     loadFailed: 'Failed to load instances',
   },
   routes: {
+    accessTitle: "Access rules",
+    accessHint: "One per line. The allow list wins over the deny list, so an entry on both is allowed — and a route can only narrow the global rules: both layers have to admit a connection. A refused client is shown the denial message instead of being forwarded.",
+    allowIPs: "Allowed IPs / CIDRs",
+    denyIPs: "Denied IPs / CIDRs",
+    allowNames: "Allowed player names",
+    denyNames: "Denied player names",
+    rulePlaceholderIP: "10.0.0.0/8",
+    rulePlaceholderName: "Notch",
+    rulesCount: "{n} rules",
     title: 'Routes',
     crumb: 'hostname → instance',
     pending:

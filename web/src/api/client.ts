@@ -96,12 +96,26 @@ export interface InstanceView extends Counters {
   health: HealthView
 }
 
+/**
+ * A route's own access rules.
+ *
+ * The allow list wins over the deny list, so an entry on both is allowed. The
+ * route layer only narrows the global one: both have to admit a connection.
+ */
+export interface RouteAccess {
+  allow_ips: string[]
+  deny_ips: string[]
+  allow_names: string[]
+  deny_names: string[]
+}
+
 export interface RouteView extends Counters {
   name: string
   hosts: string[]
   wildcards: string[]
   instances: string[]
   lb: string
+  access: RouteAccess
   enabled_instances: number
 }
 
@@ -299,6 +313,11 @@ export interface RouteWrite {
   wildcards?: string[]
   instances?: string[]
   lb?: string
+  /**
+   * A list that is omitted keeps whatever is stored; an empty list clears it.
+   * That is what makes emptying a rule the way to remove one.
+   */
+  access?: Partial<RouteAccess>
 }
 
 export const createRoute = (body: RouteWrite): Promise<{ routes: RouteView[] }> =>
