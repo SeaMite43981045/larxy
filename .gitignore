@@ -33,9 +33,9 @@ larxy.json
 # downloaded for reading. Not ours, never commit.
 /_research/
 
-# A real Paper server used to verify the proxy end to end. Hundreds of megabytes
-# of third-party jars and generated world data; reproducible from
-# testserver/README.md, so it is never committed.
+# Real Paper servers used to verify the proxy end to end (testserver/paper261/).
+# Hundreds of megabytes of third-party jars and generated world data. Never
+# committed; test/e2e/README.md documents how to recreate one.
 /testserver/
 
 # Editor / OS

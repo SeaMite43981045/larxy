@@ -36,6 +36,12 @@ was made once already.
    `minecraft-protocol` 1.68.0 knows up to **26.1** (protocol **775**), so a
    26.2/26.3 server will refuse the login. The verification was run against
    **Paper 26.1.2 build 74**.
+
+   Note when picking a download that *newest version* is not the same as *newest
+   stable build*: at the time of writing the API's newest version is 26.3, but
+   26.3 has zero STABLE builds (all BETA/ALPHA), so the newest stable release is
+   26.2. Always filter on `channel == "STABLE"` rather than taking the first
+   build.
    Put it in `testserver/paper261/` (git-ignored) with:
 
    ```
