@@ -30,6 +30,10 @@ const BASE = process.env.LARXY_PANEL || 'http://127.0.0.1:23067'
 const USER = process.env.LARXY_USER || 'admin'
 const PASS = process.env.LARXY_PASS
 const PORT = Number(process.env.LARXY_PORT || 25578)
+// The fixture backend, overridable like every other suite. It used to be hardcoded
+// to the standard Minecraft port, which is the port a real server on this machine
+// takes.
+const BACKEND = process.env.LARXY_BACKEND || '127.0.0.1:25568'
 const VERSION = process.env.LARXY_MC_VERSION || '26.1'
 const HOST = process.env.LARXY_HOST || 'mc.larxy.test'
 
@@ -151,7 +155,7 @@ async function main() {
   check('the player is recorded', row?.player, 'LarxyLogs')
   check('the route that served it is recorded', row?.route, 'paper')
   check('the instance is recorded', row?.instance, 'paper')
-  check('the backend address is recorded', row?.backend, '127.0.0.1:25566')
+  check('the backend address is recorded', row?.backend, BACKEND)
   check('the intent is a login', row?.intent, 2)
   checkThat('a duration was measured', typeof row?.duration_ms === 'number' && row.duration_ms >= 0, row?.duration_ms)
   checkThat('bytes were counted', (row?.bytes_up ?? 0) > 0, row?.bytes_up)

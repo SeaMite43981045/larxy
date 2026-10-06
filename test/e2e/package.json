@@ -5,7 +5,8 @@
   "description": "End-to-end verification of the larxy Minecraft data plane, driven by an independent third-party client implementation.",
   "type": "commonjs",
   "scripts": {
-    "verify": "node verify-m1.js"
+    "verify": "node run-all.js",
+    "verify:m1": "node verify-m1.js"
   },
   "dependencies": {
     "minecraft-protocol": "^1.68.0"

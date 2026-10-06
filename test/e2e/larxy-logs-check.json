@@ -1,0 +1,43 @@
+{
+  "panel": {
+    "bind": "127.0.0.1:23067"
+  },
+  "database": {
+    "path": "data/larxy-logs-check.db"
+  },
+  "log": {
+    "level": "info",
+    "session_retention_days": 7
+  },
+  "proxy": {
+    "listeners": [
+      {
+        "bind": "127.0.0.1:25578"
+      }
+    ],
+    "instances": [
+      {
+        "name": "paper",
+        "address": "127.0.0.1:25568",
+        "enabled": true,
+        "weight": 1,
+        "forwarding": "none"
+      }
+    ],
+    "routes": [
+      {
+        "name": "paper",
+        "hosts": [
+          "mc.larxy.test"
+        ],
+        "instances": [
+          "paper"
+        ]
+      }
+    ],
+    "status_version_name": "larxy",
+    "unmatched_motd": "No larxy route for this address",
+    "backend_down_motd": "This backend is currently unavailable",
+    "answer_unmatched_status": true
+  }
+}

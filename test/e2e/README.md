@@ -97,16 +97,50 @@ what makes running them against a different backend possible at all.
    npm run verify
    ```
 
+   `run-all.js` starts **its own larxy processes** — one per group, each with a
+   throwaway database — so nothing has to be running beforehand and the database you
+   are working with is never touched. It also checks its ports are free first,
+   because a port already in use produces failures that look like proxy bugs.
+
 ## Reading the result
 
+Each suite prints its own `N/N checks passed`, and the runner ends with a summary:
+
 ```
-10/10 checks passed
+  default
+    PASS  verify-m2.js
+    PASS  verify-rbac.js
+    ...
+
+  10 passed, 0 failed, 0 skipped
 ```
 
-A failing check prints what it actually saw. When a check fails, look at the
-proxy's own log before assuming the harness is right: it records `raw_host`
-(what the client literally sent), the matched `route`, the `backend`, and the
-parsed `player` name for every session.
+A failing check prints what it actually saw, and the runner keeps the proxy's own
+output in `data/e2e-<group>.log` **for that group only** — a passing run leaves
+nothing behind. That log is the first place to look, because it records `raw_host`
+(what the client literally sent), the matched `route`, the `backend`, and the parsed
+`player` name for every session.
+
+**`SKIP` is not a pass.** Six suites assert against the fixture backend, so with no
+backend on 25568 the runner skips them rather than failing them — a suite that could
+not run is not evidence of anything. The summary says so, and the reason is repeated
+on each skipped line.
+
+## The suites
+
+| Suite | Needs the backend | Covers |
+|---|---|---|
+| `verify-m1.js` | yes | The original M1 checks. **Not part of `npm run verify`**: it predates the overrides below and duplicates `verify-m2`. Run it deliberately with `npm run verify:m1` |
+| `verify-m2.js` | yes | Hostname routing, the panel API, hot reload, instance and route CRUD |
+| `verify-rbac.js` | no | Permissions, instance scope, account and role management, and the scope filtering of the history and the self-check |
+| `verify-forwarding.js` | no | PROXY protocol v2 and BungeeCord forwarding, asserted against a capture socket |
+| `verify-motd.js` | yes | MOTD override and maintenance mode, on both the status and login paths |
+| `verify-health-lb.js` | yes | Health-aware removal: the same client is refused by one route and admitted by another |
+| `verify-metrics.js` | yes | Sampling, and that a status ping is counted as a ping rather than a connection |
+| `verify-diagnostics.js` | no | The configuration self-check |
+| `verify-logs.js` | yes | The connection log, including that a successful ping is not recorded |
+| `verify-names.js` | no | Player name rules, with a capture socket proving the backend never saw the refused name |
+| `verify-route-acl.js` | yes | Per-route access rules, with the same client refused by one route and admitted by another |
 
 ## Platform note
 

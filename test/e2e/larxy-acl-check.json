@@ -17,7 +17,7 @@
     "instances": [
       {
         "name": "paper",
-        "address": "127.0.0.1:25566",
+        "address": "127.0.0.1:25568",
         "enabled": true,
         "weight": 1,
         "forwarding": "none"
