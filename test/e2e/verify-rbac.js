@@ -235,6 +235,27 @@ async function main() {
     409,
   )
 
+  console.log('\n== sampled history is filtered by the same scope ==')
+  // The metrics endpoint describes every instance at once, so it is the same class
+  // of leak the overview counts once were: a scoped account must not see traffic
+  // for a backend it cannot see.
+  const scopedMetrics = await scoped.call('GET', '/api/metrics?range=1h')
+  check('the scoped account may read the history', scopedMetrics.status, 200)
+  const metricsInstances = [
+    ...new Set((scopedMetrics.body?.samples ?? []).map((s) => s.instance)),
+  ].filter(Boolean)
+  // Every named instance, not merely this suite's out-of-scope one: the seeded
+  // instances and whatever else is configured are outside the scope too, and any of
+  // them appearing here would be the leak.
+  checkThat(
+    'every instance it sees is inside its scope',
+    metricsInstances.every((name) => name === IN_SCOPE),
+    metricsInstances,
+  )
+
+  const adminMetrics = await admin.call('GET', '/api/metrics?range=1h')
+  check('an unrestricted account may read it too', adminMetrics.status, 200)
+
   console.log('\n== an unknown permission is refused rather than stored ==')
   check(
     'a bogus permission is a 400',
