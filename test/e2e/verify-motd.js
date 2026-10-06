@@ -208,7 +208,9 @@ async function main() {
   // than larxy's fallback.
   console.log('\n== wait for a health probe ==')
   let backendVersion = ''
-  for (let i = 0; i < 40; i++) {
+  // Two full probe intervals, not one: an instance created just after a round
+  // waits for the next, and a round lasts as long as its slowest probe.
+  for (let i = 0; i < 160; i++) {
     const list = await api('GET', '/api/instances')
     const found = (list.body?.instances ?? []).find((x) => x.name === INSTANCE)
     if (found?.health?.known && found.health.healthy) {

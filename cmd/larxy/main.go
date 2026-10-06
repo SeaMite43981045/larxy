@@ -18,6 +18,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/SeaMite43981045/larxy/internal/access"
 	"github.com/SeaMite43981045/larxy/internal/accountsvc"
 	"github.com/SeaMite43981045/larxy/internal/api"
 	"github.com/SeaMite43981045/larxy/internal/auth"
@@ -156,6 +157,24 @@ func run() error {
 		listeners = append(listeners, proxy.Listener{Bind: l.Bind, DefaultRoute: l.DefaultRoute})
 	}
 
+	// The connection policy. Built before the data plane so that a configuration it
+	// cannot honour stops the process rather than being discovered per connection.
+	accessPolicy, err := access.New(access.Options{
+		Allow:               cfg.Proxy.Access.Allow,
+		Deny:                cfg.Proxy.Access.Deny,
+		PerSecond:           cfg.Proxy.Access.PerSecond,
+		Burst:               cfg.Proxy.Access.Burst,
+		GlobalPerSecond:     cfg.Proxy.Access.GlobalPerSecond,
+		GlobalBurst:         cfg.Proxy.Access.GlobalBurst,
+		MaxConnections:      cfg.Proxy.Access.MaxConnections,
+		MaxConnectionsPerIP: cfg.Proxy.Access.MaxConnectionsPerIP,
+		BanAfterStrikes:     cfg.Proxy.Access.BanAfterStrikes,
+		BanMinutes:          cfg.Proxy.Access.BanMinutes,
+	}, nil)
+	if err != nil {
+		return err
+	}
+
 	timeouts := cfg.DataPlaneTimeouts()
 	dataPlane, err := proxy.New(proxy.Options{
 		Routes:                holder,
@@ -168,20 +187,23 @@ func run() error {
 		UnmatchedMOTD:         cfg.Proxy.UnmatchedMOTD,
 		BackendDownMOTD:       cfg.Proxy.BackendDownMOTD,
 		AnswerUnmatchedStatus: cfg.Proxy.AnswerUnmatchedStatus,
-		BackendStatus: func(name string) (proxy.BackendStatus, bool) {
+		Access:                accessPolicy,
+		BackendStatus: func(name string) proxy.BackendStatus {
 			result, ok := checker.Result(name)
-			// An instance that has never been probed, or that is currently
-			// unreachable, has nothing worth reporting: a stale version would be
-			// worse than larxy's own.
-			if !ok || !result.Known() || !result.Healthy {
-				return proxy.BackendStatus{}, false
+			if !ok || !result.Known() {
+				// Nothing is known yet. It is reported as unknown rather than
+				// unreachable, so that an instance is not treated as down before
+				// it has ever been probed.
+				return proxy.BackendStatus{}
 			}
 			return proxy.BackendStatus{
+				Known:       true,
+				Healthy:     result.Healthy,
 				VersionName: result.Version,
 				Protocol:    result.Protocol,
 				Online:      result.Players,
 				Max:         result.MaxPlayers,
-			}, true
+			}
 		},
 	}, listeners)
 	if err != nil {

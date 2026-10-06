@@ -98,6 +98,16 @@ type Proxy struct {
 	// does, so the proxy does not announce itself to port scanners.
 	AnswerUnmatchedStatus bool `json:"answer_unmatched_status"`
 
+	// Access is the connection policy applied before anything is read: address
+	// rules, rate limits and connection caps.
+	//
+	// Every limit is off by default. The rate limit deserves a note: a Minecraft
+	// client pings the server list roughly once a second while the multiplayer menu
+	// is open, so a budget of one connection per second would refuse an ordinary
+	// player refreshing the list. The values here are the ones the design left open,
+	// and the safe reading of an open question is off.
+	Access AccessConfig `json:"access"`
+
 	HandshakeTimeoutSeconds      int `json:"handshake_timeout_seconds"`
 	LoginStartTimeoutSeconds     int `json:"login_start_timeout_seconds"`
 	BackendDialTimeoutSeconds    int `json:"backend_dial_timeout_seconds"`
@@ -301,6 +311,38 @@ func (c *Config) SlogLevel() slog.Level {
 // AbsDBPath resolves the database path against the process working directory.
 func (c *Config) AbsDBPath() (string, error) {
 	return filepath.Abs(c.Database.Path)
+}
+
+// AccessConfig is the connection policy: address rules, rate limits and caps.
+type AccessConfig struct {
+	// Allow and Deny list IP addresses or CIDR blocks.
+	//
+	// The allow list takes priority: an address matching both is allowed. That is
+	// the semantics the design settled on, and it has a sharp edge worth stating —
+	// a deny entry inside an allowed range is inert. An allowed address is also
+	// exempt from the limits below, which is what makes the list useful for your own
+	// monitoring or a trusted upstream.
+	Allow []string `json:"allow"`
+	Deny  []string `json:"deny"`
+
+	// PerSecond and Burst are the per-address connection rate. Zero disables it, as
+	// does a zero burst.
+	PerSecond float64 `json:"per_second"`
+	Burst     int     `json:"burst"`
+
+	// GlobalPerSecond and GlobalBurst are the same across all addresses.
+	GlobalPerSecond float64 `json:"global_per_second"`
+	GlobalBurst     int     `json:"global_burst"`
+
+	// MaxConnections caps concurrent connections overall; 0 is unlimited.
+	MaxConnections int `json:"max_connections"`
+	// MaxConnectionsPerIP caps them per address; 0 is unlimited.
+	MaxConnectionsPerIP int `json:"max_connections_per_ip"`
+
+	// BanAfterStrikes refusals from one address trigger a ban of BanMinutes.
+	// Zero disables the ban.
+	BanAfterStrikes int `json:"ban_after_strikes"`
+	BanMinutes      int `json:"ban_minutes"`
 }
 
 // DataPlaneTimeouts are the resolved data plane deadlines.

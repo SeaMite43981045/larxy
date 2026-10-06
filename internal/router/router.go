@@ -347,14 +347,33 @@ func (t *Table) RouteInstances(r *Route) []*Instance {
 	return out
 }
 
-// Pick chooses an instance for a route.
-//
-// Selection rotates so that a multi-instance route spreads load. It is not yet
-// health-aware — that arrives with the health checker, which is also what makes
-// a multi-instance route safe rather than merely balanced. Returns false when
-// every instance of the route is disabled or unavailable.
+// Pick chooses an instance for a route, rotating so that a multi-instance route
+// spreads load. Returns false when every instance of the route is disabled.
 func (t *Table) Pick(r *Route) (*Instance, bool) {
+	return t.PickHealthy(r, nil)
+}
+
+// PickHealthy chooses among the instances a predicate accepts, falling back to
+// none when it accepts nothing.
+
+// It shares Pick's rotation counter rather than keeping its own, so a route whose
+// set of usable instances changes does not restart its rotation and hammer the
+// first candidate each time.
+//
+// A nil predicate accepts everything, which is what makes this the same
+// operation as Pick.
+func (t *Table) PickHealthy(r *Route, keep func(*Instance) bool) (*Instance, bool) {
 	candidates := t.RouteInstances(r)
+	if keep != nil {
+		filtered := make([]*Instance, 0, len(candidates))
+		for _, in := range candidates {
+			if keep(in) {
+				filtered = append(filtered, in)
+			}
+		}
+		candidates = filtered
+	}
+
 	if len(candidates) == 0 {
 		return nil, false
 	}

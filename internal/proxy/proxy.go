@@ -16,10 +16,12 @@ import (
 	"io"
 	"log/slog"
 	"net"
+	"net/netip"
 	"sync"
 	"sync/atomic"
 	"time"
 
+	"github.com/SeaMite43981045/larxy/internal/access"
 	"github.com/SeaMite43981045/larxy/internal/mcproto"
 	"github.com/SeaMite43981045/larxy/internal/router"
 )
@@ -88,23 +90,36 @@ type Options struct {
 	// announcing itself to port scanners.
 	AnswerUnmatchedStatus bool
 
-	// BackendStatus returns a backend's last reported status, from the health
-	// probe. It is what lets larxy answer a server list ping itself — for an
-	// instance in maintenance, or one with a MOTD override — while still showing
-	// the player the version and population they would actually find. Absent or
-	// not ok means unknown, and the response falls back to larxy's own values.
-	BackendStatus func(instance string) (BackendStatus, bool)
+	// Access is the connection policy. A nil policy admits everything, which is the
+	// default: every limit it can apply is opt-in.
+	Access *access.Policy
+
+	// BackendStatus returns what the health probe last saw of an instance. The zero
+	// value means nothing is known.
+	//
+	// It serves two purposes: it lets larxy answer a server list ping itself — for
+	// an instance in maintenance, or one with a MOTD override — with the version and
+	// population the player would actually find, and it decides which instances a
+	// route prefers.
+	BackendStatus func(instance string) BackendStatus
 
 	// OnSession, when set, receives one record per finished connection.
 	OnSession func(Session)
 }
 
-// BackendStatus is a backend's own last reported status.
+// BackendStatus is what the health probe last saw of a backend.
 //
-// It is up to one probe interval stale. That is a far better answer than a
-// fabricated zero: the entry in the client's server list then shows a version
-// they can join and a population that is roughly right.
+// The zero value means nothing is known, which is deliberately different from
+// knowing the backend is down: an instance that has not been probed yet must not
+// be treated as unreachable, or a route would be taken out of service by the
+// probe simply not having run.
+//
+// The figures are up to one probe interval stale, which is a far better answer
+// than a fabricated zero: the entry in the client's server list then shows a
+// version they can join and a population that is roughly right.
 type BackendStatus struct {
+	Known       bool
+	Healthy     bool
 	VersionName string
 	Protocol    int32
 	Online      int
@@ -228,6 +243,41 @@ func (s *Server) Addrs() []string {
 	return append([]string(nil), s.addrs...)
 }
 
+// admit consults the access policy, if one is configured.
+func (s *Server) admit(addr netip.Addr) access.Decision {
+	if s.opts.Access == nil {
+		return access.Decision{Allowed: true}
+	}
+	return s.opts.Access.Allow(addr)
+}
+
+// release balances admit for a connection that has ended.
+func (s *Server) release(conn net.Conn) {
+	if s.opts.Access == nil {
+		return
+	}
+	if addr, ok := remoteAddr(conn); ok {
+		s.opts.Access.Release(addr)
+	}
+}
+
+// remoteAddr extracts the peer address.
+//
+// It goes through netip so that an IPv4 address arriving in its IPv4-in-IPv6 form
+// is unmapped once, here, rather than every rule having to remember.
+func remoteAddr(conn net.Conn) (netip.Addr, bool) {
+	if tcp, ok := conn.RemoteAddr().(*net.TCPAddr); ok {
+		if addr, ok := netip.AddrFromSlice(tcp.IP); ok {
+			return addr.Unmap(), true
+		}
+	}
+	addrPort, err := netip.ParseAddrPort(conn.RemoteAddr().String())
+	if err != nil {
+		return netip.Addr{}, false
+	}
+	return addrPort.Addr().Unmap(), true
+}
+
 // Start binds every listener and serves until the context is cancelled.
 //
 // Cancellation closes the listeners immediately and then waits for in-flight
@@ -317,9 +367,22 @@ func (s *Server) acceptLoop(ctx context.Context, l net.Listener, cfg Listener) {
 			continue
 		}
 
+		// The policy is applied before anything is read, and a refusal closes the
+		// connection immediately. Delaying an accept would let a flood set the pace for
+		// everyone behind it, which is the behaviour this replaces.
+		if addr, ok := remoteAddr(conn); ok {
+			if decision := s.admit(addr); !decision.Allowed {
+				s.opts.Logger.Debug("connection refused",
+					"client_ip", addr.String(), "listener", cfg.Bind, "reason", decision.Reason)
+				conn.Close()
+				continue
+			}
+		}
+
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
+			defer s.release(conn)
 			s.handle(ctx, conn, cfg)
 		}()
 	}
@@ -421,7 +484,17 @@ func (s *Server) handle(ctx context.Context, conn net.Conn, ln Listener) {
 	}
 	sess.Route = route.Name
 
-	instance, ok := table.Pick(route)
+	// Prefer an instance the probe last found reachable. If none is, fall back to
+	// any serving instance rather than refusing to route: a false negative from the
+	// probe must not take a working route down, and a route whose backends are all
+	// reported unhealthy is still better served by trying one than by turning players
+	// away.
+	instance, ok := table.PickHealthy(route, func(in *router.Instance) bool {
+		return s.reachable(in.Name)
+	})
+	if !ok {
+		instance, ok = table.Pick(route)
+	}
 	if !ok {
 		// Every instance of the route is disabled, which is a configuration
 		// state rather than a fault: report it the same way as an unreachable
@@ -640,16 +713,33 @@ func (s *Server) pumpClient(backend net.Conn, client net.Conn, fr *mcproto.Frame
 	return written
 }
 
-// backendStatus returns the backend's last known status, or nil if none is known.
+// backendStatus returns the backend's last known status, or nil when nothing is
+// known or the backend was last found unreachable.
+//
+// An unreachable backend returns nil as well: showing a stale version for a server
+// that is not answering would be worse than showing nothing.
 func (s *Server) backendStatus(instance string) *BackendStatus {
 	if s.opts.BackendStatus == nil {
 		return nil
 	}
-	status, ok := s.opts.BackendStatus(instance)
-	if !ok {
+	status := s.opts.BackendStatus(instance)
+	if !status.Known || !status.Healthy {
 		return nil
 	}
 	return &status
+}
+
+// reachable reports whether an instance should be preferred for a new connection.
+//
+// An instance that has not been probed counts as reachable. The alternative —
+// treating unknown as down — would take every route out of service during the
+// first probe interval after a start, which is exactly when players are arriving.
+func (s *Server) reachable(instance string) bool {
+	if s.opts.BackendStatus == nil {
+		return true
+	}
+	status := s.opts.BackendStatus(instance)
+	return !status.Known || status.Healthy
 }
 
 // refuseLogin tells a client why it is not being let in.
