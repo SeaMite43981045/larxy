@@ -27,6 +27,7 @@
 <symbol id="i-alert" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><line x1="12" x2="12" y1="8" y2="12"/><line x1="12" x2="12.01" y1="16" y2="16"/></symbol>
 <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/><path d="M8 16H3v5"/></symbol>
 <symbol id="i-plus" viewBox="0 0 24 24"><path d="M5 12h14"/><path d="M12 5v14"/></symbol>
+<symbol id="i-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M12 16v-4"/><path d="M12 8h.01"/></symbol>
 </defs></svg>
 
 <div class="app">
@@ -107,7 +108,7 @@
           <aside class="master">
             <div class="master-hd"><input class="input" placeholder="搜索实例…"></div>
             <ul class="inst-list">
-              <li class="on">
+              <li>
                 <div class="inst-row"><span class="dot"></span><div class="txt"><div class="inst-name">paper-1</div><div class="inst-addr mono">127.0.0.1:25566</div></div><span class="inst-players">3</span></div>
               </li>
               <li>
@@ -117,10 +118,13 @@
                 <div class="inst-row"><span class="dot off"></span><div class="txt"><div class="inst-name">modded</div><div class="inst-addr mono">127.0.0.1:25568</div></div><span class="inst-players faint">—</span></div>
               </li>
             </ul>
-            <div class="master-ft"><button class="btn sm block"><svg class="ic sm" viewBox="0 0 24 24"><use href="#i-plus"/></svg>新建实例</button></div>
+            <div class="master-ft">
+              <button class="btn sm block"><svg class="ic sm" viewBox="0 0 24 24"><use href="#i-plus"/></svg>新建实例</button>
+              <button class="btn ghost sm block" id="forget" style="margin-top:6px">清除记忆（演示首次访问）</button>
+            </div>
           </aside>
 
-          <div class="detail">
+          <div class="detail" id="detail">
             <div class="detail-hd">
               <div>
                 <h2>paper-1 <span class="badge ok"><svg class="ic sm" viewBox="0 0 24 24"><use href="#i-ok"/></svg>正常</span></h2>
@@ -192,6 +196,16 @@
               </div>
             </div>
           </div>
+
+          <!-- 未选中任何实例。对应 naive-ui 的 <n-result status="info" title="…" description="…">。
+               用 info 而不是 404 / error：这里没有出错，只是还没选东西。 -->
+          <div class="detail-empty" id="detail-empty" hidden>
+            <div class="result">
+              <div class="r-icon"><svg class="ic" viewBox="0 0 24 24"><use href="#i-info"/></svg></div>
+              <h4 class="r-title">未选择实例</h4>
+              <p class="r-desc">从左侧选择一个实例，查看它的在线玩家与配置。<br>首次访问不会自动选中，之后会记住你上次的选择。</p>
+            </div>
+          </div>
         </div>
       </section>
 
@@ -250,6 +264,44 @@
   btn.onclick = () => { mode = modes[(modes.indexOf(mode) + 1) % 3]; applyTheme() }
   matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => { if (mode === 'system') applyTheme() })
   applyTheme()
+
+  // ---- 实例选中状态 ----------------------------------------------------------
+  // 首次访问不选中任何实例，右侧显示空状态；之后记住上次的选择。
+  //
+  // 真实实现建议用 localStorage：这是"视图偏好"，不是配置，没必要进数据库。
+  // 只有希望换浏览器/换设备也带过去时才放进 settings 表。
+  const STORE_KEY = 'larxy.selectedInstance'
+  const listItems = Array.from(document.querySelectorAll('.inst-list li'))
+  const nameOf = (li) => li.querySelector('.inst-name').textContent.trim()
+  const names = listItems.map(nameOf)
+
+  function storedSelection() {
+    const saved = localStorage.getItem(STORE_KEY)
+    // 被记住的实例可能已经被删掉了。那时要退回空状态，而不是显示一个不存在的
+    // 实例或抛错——这是"记住上次选择"最容易漏掉的边界。
+    return saved && names.includes(saved) ? saved : null
+  }
+
+  function renderSelection() {
+    const selected = storedSelection()
+    listItems.forEach((li) => li.classList.toggle('on', nameOf(li) === selected))
+    document.getElementById('detail').hidden = selected === null
+    document.getElementById('detail-empty').hidden = selected !== null
+  }
+
+  listItems.forEach((li) => {
+    li.onclick = () => {
+      localStorage.setItem(STORE_KEY, nameOf(li))
+      renderSelection()
+    }
+  })
+
+  document.getElementById('forget').onclick = () => {
+    localStorage.removeItem(STORE_KEY)
+    renderSelection()
+  }
+
+  renderSelection()
 </script>
 </body>
 </html>

@@ -61,6 +61,30 @@ Lucide 的 Vue 包改过两次名，**三个包在 npm 上都还存在且能装*
 3. **真实 IP 透传** —— 三选一（不透传 / PROXY protocol v2 / BungeeCord 传统注入），并对当前选项给出**后端需要配套改什么**的具体提示（配置文件名与键名直接取自 [DESIGN.md §6](DESIGN.md)），包括「开启 PROXY protocol 后直连会失败，必须用防火墙只放行代理 IP」这条运维前提。
 4. **MOTD 与维护模式** —— 维护模式开关、维护文案、MOTD 覆盖（留空则透传后端自己的 MOTD）。
 
+### 实例选中状态
+
+**首次进入不选中任何实例**，右侧显示空状态。之后再次进入时**恢复上次选中的实例**。
+
+空状态用 naive-ui 的 `<n-result status="info">`（图标 + 标题 + 说明）。用 `info` 而不是 `404` / `error`：这里没有出错，只是还没选东西。
+
+`<n-result>` 的可用 API —— 以下是从已安装的 naive-ui **2.45.3** 的类型定义里读出来的，不是凭印象：
+
+```
+status       'info' | 'success' | 'warning' | 'error' | '404' | '403' | '500' | '418'
+size         'small' | 'medium' | 'large' | 'huge'
+title        string
+description  string
+slots        default | footer | icon
+```
+
+实现要点：
+
+| 项 | 决定 | 理由 |
+|---|---|---|
+| 持久化位置 | **localStorage**，键 `larxy.selectedInstance` | 这是"视图偏好"而不是配置，没必要进数据库。只有希望换浏览器/换设备也带过去时才放进 `settings` 表 |
+| 记住的实例已被删除 | **退回空状态** | 这是"记住上次选择"最容易漏掉的边界：既不能显示一个不存在的实例，也不能抛错 |
+| 取消选中 | 不做 | 真实交互里没有这个动作。样稿里的「清除记忆」按钮只是让你能检查空状态，不会出现在成品里 |
+
 ## 明确不做
 
 | 不做 | 原因 |
