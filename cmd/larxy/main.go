@@ -263,6 +263,18 @@ func run() error {
 // the password is generated and printed once; afterwards it is never recoverable,
 // which is the point of hashing it.
 func bootstrapAdmin(ctx context.Context, st *store.Store, logger *slog.Logger) error {
+	// The built-in roles are seeded first and unconditionally. An account's role
+	// is a reference, so creating the first user before its role exists would
+	// leave an account whose authority cannot be resolved — which, once
+	// enforcement is in place, means an account that can do nothing at all.
+	seeded, err := store.SeedPresetRoles(ctx, st.DB())
+	if err != nil {
+		return err
+	}
+	if seeded {
+		logger.Info("seeded built-in roles", "roles", len(store.PresetRoles()))
+	}
+
 	n, err := st.CountUsers(ctx)
 	if err != nil {
 		return err
@@ -289,7 +301,9 @@ func bootstrapAdmin(ctx context.Context, st *store.Store, logger *slog.Logger) e
 	if err != nil {
 		return err
 	}
-	if _, err := st.CreateUser(ctx, username, hash); err != nil {
+	// The first account is the full administrator: it is the seat from which
+	// every other permission is granted.
+	if _, err := store.CreateUser(ctx, st.DB(), username, hash, "admin"); err != nil {
 		return err
 	}
 
