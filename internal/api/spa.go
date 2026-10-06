@@ -42,8 +42,17 @@ func (s *Server) spaHandler() http.Handler {
 
 		info, statErr := fs.Stat(dist, name)
 		if statErr != nil || info.IsDir() {
-			// Unknown path: hand it to the SPA router. This is also what a deep
-			// link hits, since only index.html plus hashed assets exist on disk.
+			// A missing path that carries a file extension is a missing asset, not
+			// a client-side route. Answering with the SPA shell would hand an HTML
+			// document to a request for a script, a stylesheet or an icon, which
+			// the browser then fails to parse for reasons that look unrelated.
+			if path.Ext(name) != "" {
+				writeError(w, s.logger, http.StatusNotFound, "no such asset: "+r.URL.Path)
+				return
+			}
+			// Unknown extension-less path: hand it to the SPA router. This is also
+			// what a deep link hits, since only index.html plus hashed assets exist
+			// on disk.
 			s.serveIndex(w, r, indexHTML, indexErr)
 			return
 		}

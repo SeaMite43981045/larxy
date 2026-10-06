@@ -249,6 +249,12 @@ func (s *Server) withLogging(next http.Handler) http.Handler {
 			level = slog.LevelDebug
 		case status >= 500:
 			level = slog.LevelError
+		case status == http.StatusUnauthorized || status == http.StatusNotFound:
+			// Routine. The dashboard probes /api/auth/me before anyone has signed
+			// in, so every first visit produces a 401, and a stale tab can request
+			// a path that no longer exists. Warning on those buries the 4xx that do
+			// signal a problem — the 403 from the CSRF check above all.
+			level = slog.LevelInfo
 		case status >= 400:
 			level = slog.LevelWarn
 		}
