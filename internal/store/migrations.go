@@ -21,6 +21,7 @@ type migration struct {
 var migrations = []migration{
 	migration0001PanelAccounts,
 	migration0002InstancesAndRoutes,
+	migration0003RBAC,
 }
 
 // migrate applies every migration that has not been applied yet. Each migration
