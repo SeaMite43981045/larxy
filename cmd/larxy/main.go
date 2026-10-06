@@ -147,13 +147,14 @@ func run() error {
 		Logger:  logger,
 		Version: version,
 		Commit:  commit,
-		DataPlane: func() api.DataPlaneStatus {
-			return api.DataPlaneStatus{
-				Enabled:           true,
-				Listeners:         boundAddrs,
-				ActiveConnections: dataPlane.ActiveConnections(),
-				Routes:            len(routeTable.Routes()),
-			}
+		Panel: &api.PanelData{
+			// The getter reads the variable rather than a captured copy, so
+			// replacing the table on a configuration change is enough to make the
+			// panel report the new routing without a restart.
+			Table:     func() *router.Table { return routeTable },
+			Sessions:  dataPlane.Sessions,
+			Totals:    dataPlane.Totals,
+			Listeners: func() []string { return boundAddrs },
 		},
 	})
 	if err != nil {

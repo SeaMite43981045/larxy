@@ -75,8 +75,23 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 		},
 		Database:       statusDatabase{Path: s.store.Path()},
 		DashboardBuilt: s.dashboardBuilt,
-		DataPlane:      s.dataPlane(),
+		DataPlane:      s.dataPlaneStatus(),
 	})
+}
+
+// dataPlaneStatus summarises the data plane for the status endpoint. It reports
+// the data plane as disabled rather than inventing figures when there is none.
+func (s *Server) dataPlaneStatus() DataPlaneStatus {
+	table := s.panel.table()
+	if table == nil {
+		return DataPlaneStatus{}
+	}
+	return DataPlaneStatus{
+		Enabled:           true,
+		Listeners:         s.panel.listeners(),
+		ActiveConnections: int64(s.panel.totals().Connections),
+		Routes:            len(table.Routes()),
+	}
 }
 
 func (s *Server) handleAPINotFound(w http.ResponseWriter, r *http.Request) {
