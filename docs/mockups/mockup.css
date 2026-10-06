@@ -45,8 +45,12 @@ table { width: 100%; border-collapse: collapse; }
 .legend .sw { display: inline-block; width: 10px; height: 3px; border-radius: 2px; vertical-align: middle; margin-right: 6px; }
 
 .spark { width: 100%; height: 126px; display: block; }
-.spark .a { fill: none; stroke: var(--accent); stroke-width: 1.6; }
+.spark .a { fill: none; stroke: var(--chart-line, var(--accent)); stroke-width: 1.6; }
 .spark .b { fill: none; stroke: var(--line-2); stroke-width: 1.6; }
+
+/* 链接必须显式着色：浏览器默认的蓝/紫会把样稿第一眼就毁掉。 */
+a { color: var(--accent-text, var(--accent)); text-decoration: none; }
+a:hover { text-decoration: underline; }
 
 /* ------------------------------------------------------- 结构（默认 = 样稿 A） */
 
@@ -151,14 +155,20 @@ tbody tr:hover { background: var(--row-hover); }
   --bg: #fff; --panel: #fff; --hover: #f4f4f5; --row-hover: #fafafa;
   --border: #e8e8ea; --border-strong: #d6d6da; --line-2: #d6d6da;
   --text: #18181b; --text-2: #6b6b74; --text-3: #a1a1aa;
-  --accent: #4f46e5; --ok: #16a34a; --bad: #dc2626; --mark-fg: #fff;
+  /* #00b585 在白底上只有 2.64:1，所以它不能当文字用，也不能配白字。拆成两层：
+     --accent 用于填充与图形，--accent-text 用于任何被当作文字读的地方，
+     填充之上的文字用 --on-accent（深色，约 7:1）。 */
+  --accent: #00b585; --accent-text: #00795a; --accent-hover: #00a077; --accent-soft: rgba(0,181,133,.10);
+  --on-accent: #04120d; --chart-line: #00936b;
+  --ok: #16a34a; --bad: #dc2626; --mark-fg: #04120d;
   --side-bg: #fafafa; --side-text: #6b6b74; --side-text-on: #18181b; --side-hover: #f4f4f5;
-  --side-active-bg: #f4f4f5; --side-active-fg: #18181b; --side-active-icon: #4f46e5;
+  --side-active-bg: #f4f4f5; --side-active-fg: #18181b; --side-active-icon: #00795a;
   --top-bg: #fff; --top-h: 52px; --top-shadow: none;
-  --radius: 6px; --radius-sm: 6px; --mark-radius: 6px;
+  --radius: 2px; --radius-sm: 2px; --mark-radius: 2px;
   --btn-h: 28px; --btn-bg: transparent;
   --nav-gap: 1px; --nav-pad: 7px 8px;
-  --content-pad: 26px 32px 60px; --content-max: 1180px; --section-gap: 22px;
+  /* 铺满可用宽度：宽屏下不再被上限锁住、右侧空一条。 */
+  --content-pad: 26px 32px 60px; --content-max: none; --section-gap: 22px;
   --stats-border: 1px solid var(--border); --stat-pad: 15px 20px 15px 0; --stat-pl: 20px;
   --stat-k-transform: uppercase; --card-shadow: none; --card-title-weight: 550;
   --th-size: 10.5px; --th-weight: 500; --th-transform: uppercase; --th-pad: 9px 16px;
@@ -168,9 +178,11 @@ tbody tr:hover { background: var(--row-hover); }
   --bg: #0b0b0d; --panel: #0b0b0d; --hover: #1a1a1d; --row-hover: #111113;
   --border: #232327; --border-strong: #313137; --line-2: #313137;
   --text: #ededf0; --text-2: #8b8b94; --text-3: #5c5c66;
-  --accent: #818cf8; --ok: #4ade80; --bad: #f87171;
+  --accent: #2ed3a3; --accent-text: #2ed3a3; --accent-hover: #4bdcb1; --accent-soft: rgba(46,211,163,.14);
+  --on-accent: #04120d; --chart-line: #2ed3a3;
+  --ok: #4ade80; --bad: #f87171; --mark-fg: #04120d;
   --side-bg: #111113; --side-text: #8b8b94; --side-text-on: #ededf0; --side-hover: #1a1a1d;
-  --side-active-bg: #1a1a1d; --side-active-fg: #ededf0; --side-active-icon: #818cf8;
+  --side-active-bg: #1a1a1d; --side-active-fg: #ededf0; --side-active-icon: #2ed3a3;
   --top-bg: #0b0b0d;
 }
 
@@ -243,3 +255,76 @@ tbody tr:hover { background: var(--row-hover); }
 [data-variant="c"] .card .bd { padding: 10px 12px 6px; }
 [data-variant="c"] .spark { height: 150px; }
 [data-variant="c"] table td.mono, [data-variant="c"] table td.num { font-size: 12px; }
+
+/* ------------------------------------------- 表单与主从布局（实例管理页在用）
+ * 全部基于共用变量，所以三套样稿会自动呈现各自的控件风格：A 是直角细边，
+ * B 是圆角白底，C 是深色高密度。 */
+
+.page[hidden] { display: none; }
+
+.master-detail { display: grid; grid-template-columns: 286px minmax(0, 1fr); gap: var(--section-gap); align-items: start; }
+
+.master { border: 1px solid var(--border); border-radius: var(--radius); background: var(--panel); overflow: hidden; }
+.master-hd { padding: 10px; border-bottom: 1px solid var(--border); }
+.master-ft { padding: 10px; border-top: 1px solid var(--border); }
+.inst-list { list-style: none; margin: 0; padding: 0; }
+.inst-list li { border-bottom: 1px solid var(--border); cursor: pointer; }
+.inst-list li:last-child { border-bottom: 0; }
+.inst-list li:hover { background: var(--row-hover); }
+.inst-list li.on { background: var(--accent-soft, var(--hover)); box-shadow: inset 2px 0 0 var(--accent); }
+.inst-row { display: flex; align-items: center; gap: 10px; padding: 10px 12px; }
+.inst-row .dot { width: 6px; height: 6px; border-radius: 50%; background: var(--ok); flex: 0 0 auto; }
+.inst-row .dot.off { background: var(--bad); }
+.inst-row .txt { min-width: 0; }
+.inst-name { font-size: 12.5px; font-weight: 550; }
+.inst-addr { font-size: 11px; color: var(--text-3); }
+.inst-players { margin-left: auto; font-variant-numeric: tabular-nums; font-size: 12.5px; color: var(--text-2); }
+
+.detail { display: flex; flex-direction: column; gap: var(--section-gap); min-width: 0; }
+.detail-hd { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; padding-bottom: 14px; border-bottom: 1px solid var(--border); }
+.detail-hd h2 { margin: 0 0 5px; font-size: 15px; font-weight: 600; display: flex; align-items: center; gap: 9px; }
+.row-actions { display: flex; align-items: center; gap: 8px; flex: 0 0 auto; }
+
+.block h3 {
+  margin: 0 0 10px; font-size: 11px; font-weight: 600; color: var(--text-3);
+  text-transform: uppercase; letter-spacing: .06em; display: flex; align-items: center; gap: 8px;
+}
+.block h3 .faint { font-weight: 400; text-transform: none; letter-spacing: 0; }
+
+.input, textarea.input {
+  width: 100%; height: var(--btn-h); padding: 0 9px; font: inherit; font-size: 12.5px;
+  color: var(--text); background: var(--btn-bg); border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+}
+textarea.input { height: auto; padding: 7px 9px; resize: vertical; }
+.input:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-soft, transparent); }
+.input::placeholder { color: var(--text-3); }
+
+.field-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 12px 16px; }
+.field-grid label { display: flex; flex-direction: column; gap: 5px; font-size: 11.5px; color: var(--text-2); }
+.field-grid label.inline { flex-direction: row; align-items: center; gap: 8px; font-size: 12.5px; color: var(--text); }
+
+.radios { display: flex; flex-direction: column; border: 1px solid var(--border); border-radius: var(--radius); overflow: hidden; }
+.radios label { display: flex; align-items: flex-start; gap: 10px; padding: 11px 13px; font-size: 12.5px; cursor: pointer; border-bottom: 1px solid var(--border); }
+.radios label:last-child { border-bottom: 0; }
+.radios label:hover { background: var(--row-hover); }
+.radios label.on { background: var(--accent-soft, var(--hover)); }
+.radios label .txt { display: flex; flex-direction: column; gap: 2px; }
+.radios label .faint { font-size: 11.5px; }
+
+/* 提示框：左侧用强调色竖条，既是装饰也是"这是当前选择的结果"的语义。 */
+.hint {
+  display: flex; gap: 9px; margin-top: 12px; padding: 11px 13px;
+  font-size: 12px; line-height: 1.7; border: 1px solid var(--border);
+  border-left: 2px solid var(--accent); border-radius: var(--radius);
+  background: var(--accent-soft, var(--hover));
+}
+.hint .ic { color: var(--accent-text, var(--accent)); margin-top: 2px; }
+.hint code { font-family: var(--mono); font-size: 11.5px; padding: 1px 5px; border-radius: 2px; background: var(--hover); }
+
+.btn.block { width: 100%; justify-content: center; }
+
+@media (max-width: 1240px) {
+  .master-detail { grid-template-columns: minmax(0, 1fr); }
+  .master { max-height: 260px; overflow: auto; }
+}
