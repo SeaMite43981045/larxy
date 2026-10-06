@@ -7,12 +7,21 @@ import LoginView from '../views/LoginView.vue'
 import LogsView from '../views/LogsView.vue'
 import RoutesView from '../views/RoutesView.vue'
 import SettingsView from '../views/SettingsView.vue'
+import UsersView from '../views/UsersView.vue'
 import { useAuthStore } from '../stores/auth'
 
 declare module 'vue-router' {
   interface RouteMeta {
     /** Pages reachable without a session. */
     public?: boolean
+    /**
+     * The permission this page needs.
+     *
+     * The server enforces this again on every request; the meta is so a page the
+     * account cannot use is never reachable by typing its URL, rather than
+     * rendering and then filling with errors.
+     */
+    permission?: string
   }
 }
 
@@ -31,13 +40,30 @@ export const router = createRouter({
       path: '/',
       component: AppLayout,
       children: [
-        { path: '', name: 'dashboard', component: DashboardView },
+        {
+          path: '',
+          name: 'dashboard',
+          component: DashboardView,
+          meta: { permission: 'dashboard.view' },
+        },
         // The selected instance is part of the URL, not just remembered state, so
-        // that a link can be shared and the back button behaves. The remembered
-        // value only decides where an unqualified /instances lands.
-        { path: 'instances/:name?', name: 'instances', component: InstancesView },
-        { path: 'routes', name: 'routes', component: RoutesView },
-        { path: 'logs', name: 'logs', component: LogsView },
+        // a link can be shared and the back button behaves. The remembered value
+        // only decides where an unqualified /instances lands.
+        {
+          path: 'instances/:name?',
+          name: 'instances',
+          component: InstancesView,
+          meta: { permission: 'instances.view' },
+        },
+        {
+          path: 'routes',
+          name: 'routes',
+          component: RoutesView,
+          meta: { permission: 'routes.view' },
+        },
+        { path: 'users', name: 'users', component: UsersView, meta: { permission: 'users.view' } },
+        { path: 'logs', name: 'logs', component: LogsView, meta: { permission: 'logs.view' } },
+        // Changing your own password needs a session, not a particular permission.
         { path: 'settings', name: 'settings', component: SettingsView },
       ],
     },
@@ -60,5 +86,12 @@ router.beforeEach(async (to) => {
   if (to.name === 'login' && auth.user) {
     return { name: 'dashboard' }
   }
+
+  if (to.meta.permission && !auth.can(to.meta.permission)) {
+    // Sent to the dashboard rather than shown a refusal: the page is not theirs,
+    // and there is a useful page they can reach.
+    return { name: auth.can('dashboard.view') ? 'dashboard' : 'settings' }
+  }
+
   return true
 })

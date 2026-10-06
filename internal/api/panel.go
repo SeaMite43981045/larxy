@@ -6,6 +6,7 @@ import (
 
 	"github.com/SeaMite43981045/larxy/internal/health"
 	"github.com/SeaMite43981045/larxy/internal/proxy"
+	"github.com/SeaMite43981045/larxy/internal/rbac"
 	"github.com/SeaMite43981045/larxy/internal/router"
 )
 
@@ -109,6 +110,28 @@ func healthView(res health.Result, found bool) HealthView {
 	}
 }
 
+// visibleSessions drops connections belonging to instances outside the
+// principal's scope.
+//
+// This matters beyond tidiness: the dashboard totals are a sum, and a scoped
+// principal reading an unscoped sum could infer how much traffic the instances
+// they cannot see are carrying. Filtering the inputs is what makes a scope mean
+// something on a page that only shows aggregates.
+func visibleSessions(p *rbac.Principal, sessions []proxy.LiveConn) []proxy.LiveConn {
+	if p.AllInstances() {
+		return sessions
+	}
+	out := make([]proxy.LiveConn, 0, len(sessions))
+	for _, conn := range sessions {
+		// An unrouted connection has no instance yet, so it cannot be attributed
+		// to a scope and is left out.
+		if conn.Instance != "" && p.InScope(conn.Instance) {
+			out = append(out, conn)
+		}
+	}
+	return out
+}
+
 // counters are the live figures attached to an instance or a route.
 type counters struct {
 	Connections int   `json:"connections"`
@@ -207,12 +230,12 @@ func nonNilStrings(in []string) []string {
 	return in
 }
 
-func (s *Server) instanceViews() ([]InstanceView, map[string]*counters) {
+func (s *Server) instanceViews(actor *rbac.Principal) ([]InstanceView, map[string]*counters) {
 	table := s.panel.table()
 	if table == nil {
 		return []InstanceView{}, nil
 	}
-	byInstance, _, _ := aggregate(s.panel.sessions())
+	byInstance, _, _ := aggregate(visibleSessions(actor, s.panel.sessions()))
 	probes := s.panel.health()
 
 	// Which routes use which instances, so the detail page can warn before an
@@ -227,6 +250,11 @@ func (s *Server) instanceViews() ([]InstanceView, map[string]*counters) {
 	instances := table.Instances()
 	out := make([]InstanceView, 0, len(instances))
 	for _, in := range instances {
+		// Out-of-scope instances are omitted rather than shown as restricted: a
+		// scoped operator should not be able to enumerate what they cannot touch.
+		if !actor.InScope(in.Name) {
+			continue
+		}
 		view := InstanceView{
 			Name:            in.Name,
 			Address:         in.Address,
@@ -248,16 +276,21 @@ func (s *Server) instanceViews() ([]InstanceView, map[string]*counters) {
 	return out, byInstance
 }
 
-func (s *Server) routeViews() ([]RouteView, map[string]*counters) {
+func (s *Server) routeViews(actor *rbac.Principal) ([]RouteView, map[string]*counters) {
 	table := s.panel.table()
 	if table == nil {
 		return []RouteView{}, nil
 	}
-	_, byRoute, _ := aggregate(s.panel.sessions())
+	_, byRoute, _ := aggregate(visibleSessions(actor, s.panel.sessions()))
 
 	routes := table.Routes()
 	out := make([]RouteView, 0, len(routes))
 	for _, r := range routes {
+		// Every instance the route points at must be in scope. A partly visible
+		// route would invite edits that are then refused, so it is hidden whole.
+		if !actor.CanSeeRoute(r.Instances) {
+			continue
+		}
 		view := RouteView{
 			Name:             r.Name,
 			Hosts:            nonNilStrings(r.Hosts),
@@ -275,7 +308,7 @@ func (s *Server) routeViews() ([]RouteView, map[string]*counters) {
 }
 
 func (s *Server) handleInstances(w http.ResponseWriter, r *http.Request) {
-	instances, _ := s.instanceViews()
+	instances, _ := s.instanceViews(mustPrincipal(r))
 	writeJSON(w, s.logger, http.StatusOK, map[string]any{"instances": instances})
 }
 
@@ -287,13 +320,17 @@ func (s *Server) handleInstance(w http.ResponseWriter, r *http.Request) {
 		writeError(w, s.logger, http.StatusNotFound, "no such instance: "+name)
 		return
 	}
+	// Out of scope is reported as missing rather than forbidden: answering
+	// "forbidden" would confirm that an instance the principal may not know about
+	// exists at all.
+	actor := mustPrincipal(r)
 	instance, ok := table.Instance(name)
-	if !ok {
+	if !ok || !actor.InScope(instance.Name) {
 		writeError(w, s.logger, http.StatusNotFound, "no such instance: "+name)
 		return
 	}
 
-	byInstance, _, _ := aggregate(s.panel.sessions())
+	byInstance, _, _ := aggregate(visibleSessions(actor, s.panel.sessions()))
 
 	view := InstanceView{
 		Name:            instance.Name,
@@ -325,7 +362,7 @@ func (s *Server) handleInstance(w http.ResponseWriter, r *http.Request) {
 	// The players currently on this instance, which is the reason the instance
 	// page exists at all.
 	players := make([]proxy.LiveConn, 0, view.Connections)
-	for _, conn := range s.panel.sessions() {
+	for _, conn := range visibleSessions(actor, s.panel.sessions()) {
 		if conn.Instance == instance.Name {
 			players = append(players, conn)
 		}
@@ -338,13 +375,13 @@ func (s *Server) handleInstance(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleRoutes(w http.ResponseWriter, r *http.Request) {
-	routes, _ := s.routeViews()
+	routes, _ := s.routeViews(mustPrincipal(r))
 	writeJSON(w, s.logger, http.StatusOK, map[string]any{"routes": routes})
 }
 
 func (s *Server) handleSessions(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, s.logger, http.StatusOK, map[string]any{
-		"sessions": nonNilSessions(s.panel.sessions()),
+		"sessions": nonNilSessions(visibleSessions(mustPrincipal(r), s.panel.sessions())),
 	})
 }
 
@@ -373,25 +410,35 @@ type overviewResponse struct {
 
 func (s *Server) handleOverview(w http.ResponseWriter, r *http.Request) {
 	table := s.panel.table()
+	actor := mustPrincipal(r)
+
+	// Counted through the same scope rules as the lists. Counting the table
+	// directly would tell a scoped account how many instances exist while showing
+	// it only the ones it may see, which is the inference the scope exists to
+	// prevent.
 	instanceCount, routeCount := 0, 0
 	if table != nil {
-		instanceCount = len(table.Instances())
-		routeCount = len(table.Routes())
+		instances, _ := s.instanceViews(actor)
+		routes, _ := s.routeViews(actor)
+		instanceCount = len(instances)
+		routeCount = len(routes)
 	}
 
-	_, _, total := aggregate(s.panel.sessions())
+	_, _, total := aggregate(visibleSessions(actor, s.panel.sessions()))
 
-	// The registry total is authoritative for connections: it also counts
+	// The registry total is authoritative for connections — it also counts
 	// connections that have not been routed yet, which the per-route fold cannot
-	// see.
-	reg := s.panel.totals()
-	if reg.Connections > total.Connections {
-		total.Connections = reg.Connections
+	// see — but only for an unrestricted principal. For a scoped one it would
+	// include connections to instances they cannot see.
+	if actor.AllInstances() {
+		if reg := s.panel.totals(); reg.Connections > total.Connections {
+			total.Connections = reg.Connections
+		}
 	}
 
 	known, healthy := 0, 0
-	for _, res := range s.panel.health() {
-		if !res.Known() {
+	for name, res := range s.panel.health() {
+		if !res.Known() || !actor.InScope(name) {
 			continue
 		}
 		known++

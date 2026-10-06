@@ -145,13 +145,13 @@ func (s *Server) writeConfigError(w http.ResponseWriter, err error) {
 
 // respondInstances returns the resulting instance list, so a caller can refresh
 // without a second request.
-func (s *Server) respondInstances(w http.ResponseWriter) {
-	instances, _ := s.instanceViews()
+func (s *Server) respondInstances(w http.ResponseWriter, r *http.Request) {
+	instances, _ := s.instanceViews(mustPrincipal(r))
 	writeJSON(w, s.logger, http.StatusOK, map[string]any{"instances": instances})
 }
 
-func (s *Server) respondRoutes(w http.ResponseWriter) {
-	routes, _ := s.routeViews()
+func (s *Server) respondRoutes(w http.ResponseWriter, r *http.Request) {
+	routes, _ := s.routeViews(mustPrincipal(r))
 	writeJSON(w, s.logger, http.StatusOK, map[string]any{"routes": routes})
 }
 
@@ -166,6 +166,13 @@ func (s *Server) requireWriter(w http.ResponseWriter) bool {
 
 func (s *Server) handleCreateInstance(w http.ResponseWriter, r *http.Request) {
 	if !s.requireWriter(w) {
+		return
+	}
+	// A scoped principal cannot create instances. The new one would fall
+	// outside its own scope, so it could not then manage what it had just made.
+	if !mustPrincipal(r).CanCreateInstance() {
+		writeError(w, s.logger, http.StatusForbidden,
+			"creating an instance requires instances.write without an instance scope")
 		return
 	}
 
@@ -202,7 +209,7 @@ func (s *Server) handleCreateInstance(w http.ResponseWriter, r *http.Request) {
 		s.writeConfigError(w, err)
 		return
 	}
-	s.respondInstances(w)
+	s.respondInstances(w, r)
 }
 
 func (s *Server) handleUpdateInstance(w http.ResponseWriter, r *http.Request) {
@@ -211,8 +218,10 @@ func (s *Server) handleUpdateInstance(w http.ResponseWriter, r *http.Request) {
 	}
 	name := r.PathValue("name")
 
+	// Out of scope reads as missing, so a scoped operator cannot learn which
+	// instances exist by watching which ones answer differently.
 	existing, ok := s.panel.table().Instance(name)
-	if !ok {
+	if !ok || !mustPrincipal(r).CanWriteInstance(name) {
 		writeError(w, s.logger, http.StatusNotFound, fmt.Sprintf("no such instance: %s", name))
 		return
 	}
@@ -235,18 +244,23 @@ func (s *Server) handleUpdateInstance(w http.ResponseWriter, r *http.Request) {
 		s.writeConfigError(w, err)
 		return
 	}
-	s.respondInstances(w)
+	s.respondInstances(w, r)
 }
 
 func (s *Server) handleDeleteInstance(w http.ResponseWriter, r *http.Request) {
 	if !s.requireWriter(w) {
 		return
 	}
-	if err := s.panel.writer().DeleteInstance(r.Context(), r.PathValue("name")); err != nil {
+	name := r.PathValue("name")
+	if !mustPrincipal(r).CanWriteInstance(name) {
+		writeError(w, s.logger, http.StatusNotFound, fmt.Sprintf("no such instance: %s", name))
+		return
+	}
+	if err := s.panel.writer().DeleteInstance(r.Context(), name); err != nil {
 		s.writeConfigError(w, err)
 		return
 	}
-	s.respondInstances(w)
+	s.respondInstances(w, r)
 }
 
 func (s *Server) handleCreateRoute(w http.ResponseWriter, r *http.Request) {
@@ -271,6 +285,13 @@ func (s *Server) handleCreateRoute(w http.ResponseWriter, r *http.Request) {
 		writeError(w, s.logger, http.StatusBadRequest, "at least one instance is required")
 		return
 	}
+	// A route may only be pointed at instances the principal can see; otherwise
+	// a scoped user could redirect traffic for an instance they do not control.
+	if !mustPrincipal(r).CanWriteRoute(*req.Instances) {
+		writeError(w, s.logger, http.StatusForbidden,
+			"you cannot point a route at instances outside your scope")
+		return
+	}
 	if _, exists := s.panel.table().ByName(*req.Name); exists {
 		writeError(w, s.logger, http.StatusConflict,
 			fmt.Sprintf("route %q already exists", *req.Name))
@@ -284,7 +305,7 @@ func (s *Server) handleCreateRoute(w http.ResponseWriter, r *http.Request) {
 		s.writeConfigError(w, err)
 		return
 	}
-	s.respondRoutes(w)
+	s.respondRoutes(w, r)
 }
 
 func (s *Server) handleUpdateRoute(w http.ResponseWriter, r *http.Request) {
@@ -294,7 +315,7 @@ func (s *Server) handleUpdateRoute(w http.ResponseWriter, r *http.Request) {
 	name := r.PathValue("name")
 
 	existing, ok := s.panel.table().ByName(name)
-	if !ok {
+	if !ok || !mustPrincipal(r).CanWriteRoute(existing.Instances) {
 		writeError(w, s.logger, http.StatusNotFound, fmt.Sprintf("no such route: %s", name))
 		return
 	}
@@ -313,20 +334,34 @@ func (s *Server) handleUpdateRoute(w http.ResponseWriter, r *http.Request) {
 	rec := routeRecordFrom(existing)
 	applyRouteRequest(&rec, &req)
 
+	// The targets may have changed, so the new list is checked too: otherwise a
+	// scoped user could edit a route into pointing somewhere they cannot reach.
+	if !mustPrincipal(r).CanWriteRoute(rec.Instances) {
+		writeError(w, s.logger, http.StatusForbidden,
+			"you cannot point a route at instances outside your scope")
+		return
+	}
+
 	if err := s.panel.writer().UpsertRoute(r.Context(), rec); err != nil {
 		s.writeConfigError(w, err)
 		return
 	}
-	s.respondRoutes(w)
+	s.respondRoutes(w, r)
 }
 
 func (s *Server) handleDeleteRoute(w http.ResponseWriter, r *http.Request) {
 	if !s.requireWriter(w) {
 		return
 	}
-	if err := s.panel.writer().DeleteRoute(r.Context(), r.PathValue("name")); err != nil {
+	name := r.PathValue("name")
+	route, ok := s.panel.table().ByName(name)
+	if !ok || !mustPrincipal(r).CanWriteRoute(route.Instances) {
+		writeError(w, s.logger, http.StatusNotFound, fmt.Sprintf("no such route: %s", name))
+		return
+	}
+	if err := s.panel.writer().DeleteRoute(r.Context(), name); err != nil {
 		s.writeConfigError(w, err)
 		return
 	}
-	s.respondRoutes(w)
+	s.respondRoutes(w, r)
 }

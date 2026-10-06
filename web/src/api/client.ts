@@ -3,7 +3,52 @@
 export interface User {
   id: number
   username: string
+  role: string
+  /**
+   * What this account may do. Carried so the panel can hide pages that would
+   * refuse the account anyway — a convenience, not a security boundary: every
+   * endpoint checks again on the server.
+   */
+  permissions: string[]
+  all_instances: boolean
+  instances: string[]
 }
+
+/** A panel account, as the user management page sees it. */
+export interface UserAccount {
+  id: number
+  username: string
+  role: string
+  disabled: boolean
+  /** True for the signed-in account, which the UI must not let you modify. */
+  is_self: boolean
+  created_at: string
+}
+
+export interface RoleView {
+  name: string
+  builtin: boolean
+  /** Holds every permission implicitly, including ones added in later releases. */
+  all_permissions: boolean
+  all_instances: boolean
+  instances: string[]
+  permissions: string[]
+  /** What the role actually confers; for an all-permissions role, everything. */
+  effective_permissions: string[]
+  user_count: number
+}
+
+/** The permission vocabulary, in the order the panel presents it. */
+export const ALL_PERMISSIONS = [
+  'dashboard.view',
+  'instances.view',
+  'instances.write',
+  'routes.view',
+  'routes.write',
+  'logs.view',
+  'users.view',
+  'users.write',
+] as const
 
 export interface LoginResponse {
   user: User
@@ -209,3 +254,80 @@ export const fetchSessions = async (): Promise<LiveSession[]> => {
   const res = await request<{ sessions: LiveSession[] }>('/api/sessions')
   return res.sessions ?? []
 }
+
+// ---- accounts and roles -----------------------------------------------------
+
+export interface UsersPayload {
+  users: UserAccount[]
+  roles: RoleView[]
+  permissions: string[]
+}
+
+export const fetchUsers = (): Promise<UsersPayload> => request('/api/users')
+
+export const createUser = (body: {
+  username: string
+  password: string
+  role: string
+}): Promise<{ users: UserAccount[] }> =>
+  request('/api/users', { method: 'POST', body: JSON.stringify(body) })
+
+export const updateUser = (
+  id: number,
+  body: { role?: string; disabled?: boolean },
+): Promise<{ users: UserAccount[] }> =>
+  request(`/api/users/${id}`, { method: 'PUT', body: JSON.stringify(body) })
+
+export const resetUserPassword = (
+  id: number,
+  password: string,
+): Promise<{ users: UserAccount[] }> =>
+  request(`/api/users/${id}/password`, {
+    method: 'POST',
+    body: JSON.stringify({ password }),
+  })
+
+export const deleteUser = (id: number): Promise<{ users: UserAccount[] }> =>
+  request(`/api/users/${id}`, { method: 'DELETE' })
+
+export interface RolesPayload {
+  roles: RoleView[]
+  permissions: string[]
+}
+
+export const fetchRoles = (): Promise<RolesPayload> => request('/api/roles')
+
+export const createRole = (body: {
+  name: string
+  permissions: string[]
+  all_instances: boolean
+  instances: string[]
+}): Promise<RolesPayload> => request('/api/roles', { method: 'POST', body: JSON.stringify(body) })
+
+export const updateRole = (
+  name: string,
+  body: { permissions: string[]; all_instances: boolean; instances: string[] },
+): Promise<RolesPayload> =>
+  request(`/api/roles/${encodeURIComponent(name)}`, {
+    method: 'PUT',
+    body: JSON.stringify(body),
+  })
+
+export const deleteRole = (name: string): Promise<RolesPayload> =>
+  request(`/api/roles/${encodeURIComponent(name)}`, { method: 'DELETE' })
+
+/**
+ * Changes the caller's own password.
+ *
+ * The server revokes every session including this one and issues a replacement,
+ * so the response means "your browser has already been given a new cookie" rather
+ * than "now sign in again".
+ */
+export const changeOwnPassword = (
+  current: string,
+  next: string,
+): Promise<{ expires_at: string; rotated: boolean }> =>
+  request('/api/auth/password', {
+    method: 'POST',
+    body: JSON.stringify({ current, next }),
+  })

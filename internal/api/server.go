@@ -9,7 +9,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/SeaMite43981045/larxy/internal/accountsvc"
 	"github.com/SeaMite43981045/larxy/internal/config"
+	"github.com/SeaMite43981045/larxy/internal/rbac"
 	"github.com/SeaMite43981045/larxy/internal/store"
 	"github.com/SeaMite43981045/larxy/internal/web"
 )
@@ -32,6 +34,10 @@ type Options struct {
 	Started time.Time
 	// Now is injectable for tests. nil means time.Now.
 	Now func() time.Time
+	// Accounts administers panel accounts and roles. nil disables the account
+	// endpoints entirely, which is what a control-plane-only build would have.
+	Accounts *accountsvc.Service
+
 	// Panel is the read side of the Minecraft data plane. nil means the data
 	// plane is not running, which is the honest answer for a control-plane-only
 	// build.
@@ -54,6 +60,7 @@ type Server struct {
 	loginLimiter   *loginLimiter
 	dashboardBuilt bool
 	panel          *PanelData
+	accounts       *accountsvc.Service
 
 	mux     *http.ServeMux
 	handler http.Handler
@@ -90,6 +97,7 @@ func New(opts Options) (*Server, error) {
 		loginLimiter:   newLoginLimiter(loginAttemptLimit, loginAttemptWindow),
 		dashboardBuilt: web.Built(),
 		panel:          opts.Panel,
+		accounts:       opts.Accounts,
 		mux:            http.NewServeMux(),
 	}
 	s.routes()
@@ -141,25 +149,65 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/health", s.handleHealth)
 	s.mux.HandleFunc("POST /api/auth/login", s.handleLogin)
 	s.mux.HandleFunc("POST /api/auth/logout", s.handleLogout)
+	// Any signed-in account may read and change its own password, so this needs a
+	// session but no particular permission.
 	s.mux.HandleFunc("GET /api/auth/me", s.requireAuth(s.handleMe))
-	s.mux.HandleFunc("GET /api/status", s.requireAuth(s.handleStatus))
+	s.mux.HandleFunc("POST /api/auth/password", s.requireAuth(s.handleChangeOwnPassword))
 
-	// Panel read endpoints. Writes arrive with the configuration editor.
-	s.mux.HandleFunc("GET /api/overview", s.requireAuth(s.handleOverview))
-	s.mux.HandleFunc("GET /api/instances", s.requireAuth(s.handleInstances))
-	s.mux.HandleFunc("GET /api/instances/{name}", s.requireAuth(s.handleInstance))
-	s.mux.HandleFunc("GET /api/routes", s.requireAuth(s.handleRoutes))
-	s.mux.HandleFunc("GET /api/sessions", s.requireAuth(s.handleSessions))
+	// Why each endpoint states its permission instead of deriving one from the
+	// path: a rule inferred from the URL shape would grant whatever a future path
+	// happens to resemble, and the mistake would be invisible at the call site.
+	s.mux.HandleFunc("GET /api/status",
+		s.requireAuth(s.requirePermission(rbac.DashboardView, s.handleStatus)))
+
+	s.mux.HandleFunc("GET /api/overview",
+		s.requireAuth(s.requirePermission(rbac.DashboardView, s.handleOverview)))
+	s.mux.HandleFunc("GET /api/instances",
+		s.requireAuth(s.requirePermission(rbac.InstancesView, s.handleInstances)))
+	s.mux.HandleFunc("GET /api/instances/{name}",
+		s.requireAuth(s.requirePermission(rbac.InstancesView, s.handleInstance)))
+	s.mux.HandleFunc("GET /api/routes",
+		s.requireAuth(s.requirePermission(rbac.RoutesView, s.handleRoutes)))
+	// Live players are instance detail, so they follow instances.view.
+	s.mux.HandleFunc("GET /api/sessions",
+		s.requireAuth(s.requirePermission(rbac.InstancesView, s.handleSessions)))
 
 	// Configuration writes. Being non-GET, they are already covered by the
 	// cross-origin protection middleware; the session check runs first so an
 	// anonymous caller is told to sign in rather than being rejected as CSRF.
-	s.mux.HandleFunc("POST /api/instances", s.requireAuth(s.handleCreateInstance))
-	s.mux.HandleFunc("PUT /api/instances/{name}", s.requireAuth(s.handleUpdateInstance))
-	s.mux.HandleFunc("DELETE /api/instances/{name}", s.requireAuth(s.handleDeleteInstance))
-	s.mux.HandleFunc("POST /api/routes", s.requireAuth(s.handleCreateRoute))
-	s.mux.HandleFunc("PUT /api/routes/{name}", s.requireAuth(s.handleUpdateRoute))
-	s.mux.HandleFunc("DELETE /api/routes/{name}", s.requireAuth(s.handleDeleteRoute))
+	s.mux.HandleFunc("POST /api/instances",
+		s.requireAuth(s.requirePermission(rbac.InstancesWrite, s.handleCreateInstance)))
+	s.mux.HandleFunc("PUT /api/instances/{name}",
+		s.requireAuth(s.requirePermission(rbac.InstancesWrite, s.handleUpdateInstance)))
+	s.mux.HandleFunc("DELETE /api/instances/{name}",
+		s.requireAuth(s.requirePermission(rbac.InstancesWrite, s.handleDeleteInstance)))
+	s.mux.HandleFunc("POST /api/routes",
+		s.requireAuth(s.requirePermission(rbac.RoutesWrite, s.handleCreateRoute)))
+	s.mux.HandleFunc("PUT /api/routes/{name}",
+		s.requireAuth(s.requirePermission(rbac.RoutesWrite, s.handleUpdateRoute)))
+	s.mux.HandleFunc("DELETE /api/routes/{name}",
+		s.requireAuth(s.requirePermission(rbac.RoutesWrite, s.handleDeleteRoute)))
+
+	// Accounts and roles. The handlers check again through the service; this is
+	// the first gate, so a refusal does not depend on the service being wired.
+	s.mux.HandleFunc("GET /api/users",
+		s.requireAuth(s.requirePermission(rbac.UsersView, s.handleListUsers)))
+	s.mux.HandleFunc("POST /api/users",
+		s.requireAuth(s.requirePermission(rbac.UsersWrite, s.handleCreateUser)))
+	s.mux.HandleFunc("PUT /api/users/{id}",
+		s.requireAuth(s.requirePermission(rbac.UsersWrite, s.handleUpdateUser)))
+	s.mux.HandleFunc("POST /api/users/{id}/password",
+		s.requireAuth(s.requirePermission(rbac.UsersWrite, s.handleResetUserPassword)))
+	s.mux.HandleFunc("DELETE /api/users/{id}",
+		s.requireAuth(s.requirePermission(rbac.UsersWrite, s.handleDeleteUser)))
+	s.mux.HandleFunc("GET /api/roles",
+		s.requireAuth(s.requirePermission(rbac.UsersView, s.handleListRoles)))
+	s.mux.HandleFunc("POST /api/roles",
+		s.requireAuth(s.requirePermission(rbac.UsersWrite, s.handleCreateRole)))
+	s.mux.HandleFunc("PUT /api/roles/{name}",
+		s.requireAuth(s.requirePermission(rbac.UsersWrite, s.handleUpdateRole)))
+	s.mux.HandleFunc("DELETE /api/roles/{name}",
+		s.requireAuth(s.requirePermission(rbac.UsersWrite, s.handleDeleteRole)))
 
 	// "/api/" is more specific than "/", so unmatched API paths get a JSON 404
 	// instead of being swallowed by the SPA fallback.

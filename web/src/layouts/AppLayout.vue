@@ -15,6 +15,7 @@ import {
   Server,
   Settings,
   Sun,
+  Users,
 } from '@lucide/vue'
 
 import { fetchStatus, type StatusResponse } from '../api/client'
@@ -28,13 +29,19 @@ const theme = useThemeStore()
 const route = useRoute()
 const router = useRouter()
 
-const nav = computed(() => [
-  { name: 'dashboard', label: t('nav.dashboard'), icon: LayoutDashboard },
-  { name: 'instances', label: t('nav.instances'), icon: Server },
-  { name: 'routes', label: t('nav.routes'), icon: RouteIcon },
-  { name: 'logs', label: t('nav.logs'), icon: ScrollText },
+// Each entry names the permission its page needs, and the list is filtered by
+// what the account holds. Entries without a permission are always shown, which is
+// how the settings page works: it only ever changes your own password.
+const allNav = computed(() => [
+  { name: 'dashboard', label: t('nav.dashboard'), icon: LayoutDashboard, permission: 'dashboard.view' },
+  { name: 'instances', label: t('nav.instances'), icon: Server, permission: 'instances.view' },
+  { name: 'routes', label: t('nav.routes'), icon: RouteIcon, permission: 'routes.view' },
+  { name: 'users', label: t('nav.users'), icon: Users, permission: 'users.view' },
+  { name: 'logs', label: t('nav.logs'), icon: ScrollText, permission: 'logs.view' },
   { name: 'settings', label: t('nav.settings'), icon: Settings },
 ])
+
+const nav = computed(() => allNav.value.filter((item) => !item.permission || auth.can(item.permission)))
 
 const activeName = computed(() => (route.name === 'instances' ? 'instances' : String(route.name ?? '')))
 const pageTitle = computed(() => nav.value.find((item) => item.name === activeName.value)?.label ?? '')

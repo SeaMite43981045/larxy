@@ -31,6 +31,7 @@ const enUS: typeof zhCN = {
     dashboard: 'Dashboard',
     instances: 'Instances',
     routes: 'Routes',
+    users: 'Users',
     logs: 'Logs',
     settings: 'Settings',
   },
@@ -144,11 +145,87 @@ const enUS: typeof zhCN = {
     crumb: '',
     pending: 'Not designed yet: filtering, searching and inspecting connection and system logs.',
   },
+  users: {
+    title: 'Users',
+    crumb: 'accounts and roles',
+    accounts: 'Accounts',
+    roles: 'Roles',
+    permissions: 'Permissions',
+    newAccount: 'New account',
+    newRole: 'New role',
+
+    username: 'Username',
+    password: 'Password',
+    role: 'Role',
+    status: 'Status',
+    enabled: 'Enabled',
+    disabled: 'Disabled',
+    self: 'You',
+    createdAt: 'Created',
+
+    disable: 'Disable',
+    enable: 'Enable',
+    resetPassword: 'Reset password',
+    delete: 'Delete',
+    edit: 'Edit',
+    save: 'Save',
+    cancel: 'Cancel',
+    close: 'Close',
+
+    builtin: 'Built-in',
+    allPermissions: 'Every permission (implicit)',
+    allInstances: 'All instances',
+    scopedTo: 'Limited to',
+    userCount: '{n} account(s)',
+
+    grantHint:
+      'You can only grant permissions you hold, and only place instances from your own scope into someone else’s.',
+    selfHint: 'You cannot change your own role, disable yourself, or delete yourself.',
+    lastAdminHint:
+      'There must always be at least one enabled administrator, or nobody could administer the panel.',
+    builtinHint: 'Built-in roles cannot be deleted.',
+
+    confirmDisableTitle: 'Disable account',
+    confirmDisableBody:
+      'A disabled account cannot sign in, and its existing sessions stop working immediately.',
+    confirmDeleteTitle: 'Delete account',
+    confirmDeleteBody:
+      'This cannot be undone, and the account’s sessions are revoked with it.',
+    confirmRoleDeleteTitle: 'Delete role',
+    confirmRoleDeleteBody:
+      'This cannot be undone. A role that accounts still hold cannot be deleted.',
+
+    passwordFor: 'Set a new password for {name}',
+    passwordPolicy: 'At least 10 characters, and not the same as the username.',
+    passwordResetDone: 'Reset. That account has been signed out everywhere.',
+
+    emptyUsers: 'There are no other accounts yet.',
+    emptyRoles: 'There are no custom roles yet.',
+    loadFailed: 'Failed to load accounts',
+    created: 'Created',
+    saved: 'Saved',
+    deleted: 'Deleted',
+  },
   settings: {
     title: 'Settings',
-    crumb: '',
-    pending:
-      'Not designed yet: administrator password, API tokens, language and theme, sampling and retention.',
+    crumb: 'panel and account',
+    changePassword: 'Change password',
+    changePasswordHint:
+      'This revokes all of your sessions and issues a new one for this browser; other devices must sign in again.',
+    currentPassword: 'Current password',
+    newPassword: 'New password',
+    confirmPassword: 'Confirm new password',
+    submit: 'Change password',
+    submitting: 'Submitting…',
+    required: 'Enter your current and new password',
+    tooShort: 'The new password must be at least 10 characters',
+    mismatch: 'The two new passwords do not match',
+    sameAsCurrent: 'The new password must differ from the current one',
+    changed: 'Password changed; other devices have been signed out',
+    accountInfo: 'Signed in as',
+    roleIs: 'Role',
+    permissionsAre: 'Permissions',
+    pending: 'Not designed yet: API tokens, sampling and retention.',
   },
 }
 

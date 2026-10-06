@@ -6,16 +6,33 @@ import (
 	"time"
 
 	"github.com/SeaMite43981045/larxy/internal/auth"
+	"github.com/SeaMite43981045/larxy/internal/rbac"
 	"github.com/SeaMite43981045/larxy/internal/store"
 )
 
+// userDTO is the panel's view of the signed-in account.
+//
+// It carries the permissions so the panel can hide the pages that would refuse
+// the account anyway. That is a convenience, not a security boundary: every
+// endpoint checks the permission again on the server.
 type userDTO struct {
-	ID       int64  `json:"id"`
-	Username string `json:"username"`
+	ID           int64    `json:"id"`
+	Username     string   `json:"username"`
+	Role         string   `json:"role"`
+	Permissions  []string `json:"permissions"`
+	AllInstances bool     `json:"all_instances"`
+	Instances    []string `json:"instances"`
 }
 
-func toUserDTO(u store.User) userDTO {
-	return userDTO{ID: u.ID, Username: u.Username}
+func toUserDTO(p *rbac.Principal) userDTO {
+	return userDTO{
+		ID:           p.UserID,
+		Username:     p.Username,
+		Role:         p.Role.Name,
+		Permissions:  stringsOf(p.Role.EffectivePermissions()),
+		AllInstances: p.AllInstances(),
+		Instances:    nonNilStrings(p.Role.Instances),
+	}
 }
 
 type loginRequest struct {
@@ -92,6 +109,25 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// The account resolved and the password matched, but a disabled account must
+	// not receive a session. LoadPrincipal is what decides that, so the rule lives
+	// in one place rather than being a flag each caller has to remember to check.
+	// The message matches a wrong password so the response does not confirm that
+	// the account exists.
+	principal, err := store.LoadPrincipal(r.Context(), s.store.DB(), user.ID)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			s.loginLimiter.recordFailure(ip, now)
+			s.logger.Warn("login refused",
+				"username", user.Username, "client_ip", ip, "reason", "account disabled")
+			writeError(w, s.logger, http.StatusUnauthorized, "invalid username or password")
+			return
+		}
+		s.logger.Error("load principal failed", "username", user.Username, "error", err)
+		writeError(w, s.logger, http.StatusInternalServerError, "internal error")
+		return
+	}
+
 	token, tokenHash, err := auth.NewSessionToken()
 	if err != nil {
 		s.logger.Error("generate session token failed", "error", err)
@@ -108,7 +144,7 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	s.loginLimiter.reset(ip)
 	s.setSessionCookie(w, r, token, expiresAt)
 	s.logger.Info("login succeeded", "username", user.Username, "client_ip", ip)
-	writeJSON(w, s.logger, http.StatusOK, loginResponse{User: toUserDTO(user), ExpiresAt: expiresAt})
+	writeJSON(w, s.logger, http.StatusOK, loginResponse{User: toUserDTO(principal), ExpiresAt: expiresAt})
 }
 
 func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
@@ -121,13 +157,9 @@ func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
+// handleMe tells the panel who it is talking to and what that account may do.
 func (s *Server) handleMe(w http.ResponseWriter, r *http.Request) {
-	user, ok := userFromContext(r.Context())
-	if !ok {
-		writeError(w, s.logger, http.StatusUnauthorized, "authentication required")
-		return
-	}
-	writeJSON(w, s.logger, http.StatusOK, toUserDTO(user))
+	writeJSON(w, s.logger, http.StatusOK, toUserDTO(mustPrincipal(r)))
 }
 
 // setSessionCookie issues the session cookie.

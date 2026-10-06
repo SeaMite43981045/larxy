@@ -1,4 +1,4 @@
-import { ref } from 'vue'
+import { computed, ref } from 'vue'
 import { defineStore } from 'pinia'
 
 import { signIn as apiSignIn, signOut as apiSignOut, me as apiMe, type User } from '../api/client'
@@ -8,6 +8,19 @@ export const useAuthStore = defineStore('auth', () => {
   // `initialised` distinguishes "we have not asked the server yet" from "we
   // asked and nobody is signed in"; the router guard depends on that.
   const initialised = ref(false)
+
+  /**
+   * Whether the signed-in account holds a permission.
+   *
+   * This decides what the panel offers, not what it may do: the server checks
+   * every request again. Hiding a page here is about not showing someone a door
+   * that will be slammed.
+   */
+  function can(permission: string): boolean {
+    return user.value?.permissions?.includes(permission) ?? false
+  }
+
+  const permissions = computed(() => user.value?.permissions ?? [])
 
   async function refresh(): Promise<void> {
     try {
@@ -34,5 +47,5 @@ export const useAuthStore = defineStore('auth', () => {
     }
   }
 
-  return { user, initialised, refresh, signIn, signOut }
+  return { user, permissions, initialised, can, refresh, signIn, signOut }
 })

@@ -39,7 +39,19 @@ var (
 	ErrUsernameTaken = errors.New("that username is already taken")
 	ErrRenamed       = errors.New("accounts and roles cannot be renamed")
 	ErrForbidden     = errors.New("you do not have permission to do that")
+	ErrUnknownRole   = errors.New("that role does not exist")
 )
+
+// loadReferencedRole loads a role named by a request, distinguishing "no such
+// role" from a database failure. Assigning an account to a role that does not
+// exist is a bad request, not a missing resource.
+func loadReferencedRole(ctx context.Context, q store.Querier, name string) (rbac.Role, error) {
+	role, err := store.LoadRole(ctx, q, name)
+	if errors.Is(err, store.ErrNotFound) {
+		return rbac.Role{}, fmt.Errorf("%w: %q", ErrUnknownRole, name)
+	}
+	return role, err
+}
 
 // requirePermission checks that the actor holds a permission.
 //
@@ -164,9 +176,9 @@ func (s *Service) CreateUser(
 
 	var created store.User
 	err = s.store.Tx(ctx, func(ctx context.Context, tx *sql.Tx) error {
-		role, err := store.LoadRole(ctx, tx, roleName)
+		role, err := loadReferencedRole(ctx, tx, roleName)
 		if err != nil {
-			return fmt.Errorf("role %q: %w", roleName, err)
+			return err
 		}
 		// Handing out more than you hold would make users.write equivalent to
 		// full control.
@@ -209,9 +221,9 @@ func (s *Service) SetUserRole(ctx context.Context, actor *rbac.Principal, target
 		}
 		target = user.Username
 
-		role, err := store.LoadRole(ctx, tx, roleName)
+		role, err := loadReferencedRole(ctx, tx, roleName)
 		if err != nil {
-			return fmt.Errorf("role %q: %w", roleName, err)
+			return err
 		}
 		// Both the authority being given up and the authority being handed out
 		// must be within the actor's own.

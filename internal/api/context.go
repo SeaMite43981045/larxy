@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"errors"
 	"net"
 	"net/http"
 	"strings"
@@ -16,6 +17,7 @@ const (
 	ctxKeyUser ctxKey = iota
 	ctxKeyClientIP
 	ctxKeyScheme
+	ctxKeyPrincipal
 )
 
 // peerIsTrusted reports whether the immediate TCP peer is a configured reverse
@@ -97,7 +99,10 @@ func (s *Server) withRequestInfo(next http.Handler) http.Handler {
 }
 
 // requireAuth resolves the session cookie and rejects the request when the
-// session is missing, unknown, or expired.
+// session is missing, unknown, expired, or belongs to a disabled account.
+//
+// It resolves the principal as well as the user, because every permission check
+// reads the principal and doing it in one place means no handler can forget to.
 func (s *Server) requireAuth(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		user, _, ok := s.currentUser(r)
@@ -105,7 +110,23 @@ func (s *Server) requireAuth(next http.HandlerFunc) http.HandlerFunc {
 			writeError(w, s.logger, http.StatusUnauthorized, "authentication required")
 			return
 		}
-		next(w, r.WithContext(context.WithValue(r.Context(), ctxKeyUser, user)))
+
+		principal, err := store.LoadPrincipal(r.Context(), s.store.DB(), user.ID)
+		switch {
+		case errors.Is(err, store.ErrNotFound):
+			// The account was disabled or deleted while the session was still
+			// valid. Treated as unauthenticated, which is what it now is.
+			writeError(w, s.logger, http.StatusUnauthorized, "authentication required")
+			return
+		case err != nil:
+			s.logger.Error("load principal failed", "user", user.Username, "error", err)
+			writeError(w, s.logger, http.StatusInternalServerError, "internal error")
+			return
+		}
+
+		ctx := context.WithValue(r.Context(), ctxKeyUser, user)
+		ctx = context.WithValue(ctx, ctxKeyPrincipal, principal)
+		next(w, r.WithContext(ctx))
 	}
 }
 

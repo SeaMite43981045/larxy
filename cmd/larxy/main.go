@@ -18,6 +18,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/SeaMite43981045/larxy/internal/accountsvc"
 	"github.com/SeaMite43981045/larxy/internal/api"
 	"github.com/SeaMite43981045/larxy/internal/auth"
 	"github.com/SeaMite43981045/larxy/internal/config"
@@ -175,12 +176,19 @@ func run() error {
 	})
 	go checker.Run(ctx)
 
+	// Account and role administration. The invariants it enforces — no change
+	// may leave the panel without an administrator, and nobody may grant
+	// authority they do not hold — are checked inside the transaction that makes
+	// the change, so a refusal leaves nothing half-applied.
+	accountService := accountsvc.New(st, logger)
+
 	srv, err := api.New(api.Options{
-		Store:   st,
-		Config:  cfg,
-		Logger:  logger,
-		Version: version,
-		Commit:  commit,
+		Store:    st,
+		Config:   cfg,
+		Logger:   logger,
+		Version:  version,
+		Commit:   commit,
+		Accounts: accountService,
 		Panel: &api.PanelData{
 			// Read through the service rather than capturing a table, so the panel
 			// always reports the routing that is actually in force.
