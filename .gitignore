@@ -16,6 +16,11 @@ node_modules/
 web/dist/
 web/src/auto-imports.d.ts
 web/src/components.d.ts
+
+# The chart harness: a way to look at a component, not part of the product. Its
+# output is generated and its screenshots are regenerated on demand.
+web/visual/dist/
+web/visual/*.png
 web/*.tsbuildinfo
 
 # Runtime state

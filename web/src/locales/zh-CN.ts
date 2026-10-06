@@ -45,6 +45,13 @@ export default {
     failed: '登录失败',
   },
   dashboard: {
+    chartTitle: "最近流量",
+    chartPlayers: "在线玩家",
+    chartConnections: "新连接",
+    chartErrors: "错误",
+    chartHourly: "小时聚合",
+    chartRaw: "10 秒原始采样",
+    chartEmpty: "这段时间还没有采样。采样每 10 秒一次，所以刚启动后需要等一会儿。",
     title: '仪表盘',
     crumb: '实时',
     onlinePlayers: '在线玩家',

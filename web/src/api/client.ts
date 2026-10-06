@@ -313,6 +313,49 @@ export const updateRoute = (name: string, body: RouteWrite): Promise<{ routes: R
 export const deleteRoute = (name: string): Promise<{ routes: RouteView[] }> =>
   request(`/api/routes/${encodeURIComponent(name)}`, { method: 'DELETE' })
 
+// ---- sampled history --------------------------------------------------------
+
+/**
+ * One interval of counters for a route and instance.
+ *
+ * `online` and `players` are the state at the end of the interval; the rest are
+ * sums over it. A caller has to know that difference before adding them up.
+ */
+export interface MetricSample {
+  at: string
+  route: string
+  instance: string
+  connections: number
+  online: number
+  players: number
+  bytes_up: number
+  bytes_down: number
+  pings: number
+  errors: number
+}
+
+export interface MetricsPayload {
+  samples: MetricSample[]
+  /** Whether the rows are hourly buckets or raw samples. */
+  granularity: string
+  since: string
+  until: string
+}
+
+/** The windows the API accepts. */
+export type MetricRange = '1h' | '6h' | '24h' | '7d' | '30d'
+
+export const fetchMetrics = (query: {
+  range: MetricRange
+  route?: string
+  instance?: string
+}): Promise<MetricsPayload> => {
+  const params = new URLSearchParams({ range: query.range })
+  if (query.route) params.set('route', query.route)
+  if (query.instance) params.set('instance', query.instance)
+  return request(`/api/metrics?${params.toString()}`)
+}
+
 // ---- the connection log -----------------------------------------------------
 
 /**

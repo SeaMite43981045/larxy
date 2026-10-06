@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
+
+import TrafficChart from '../components/TrafficChart.vue'
 import { NAlert, NButton, NSpace } from 'naive-ui'
 import { CircleAlert, CircleCheck, RefreshCw } from '@lucide/vue'
 
@@ -126,6 +128,8 @@ function healthLabel(instance: InstanceView): string {
         {{ t('common.refresh') }}
       </n-button>
     </div>
+
+    <TrafficChart />
 
     <div class="grid2">
       <div class="card">

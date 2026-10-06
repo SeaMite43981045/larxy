@@ -49,6 +49,13 @@ const enUS: typeof zhCN = {
     failed: 'Sign-in failed',
   },
   dashboard: {
+    chartTitle: "Recent traffic",
+    chartPlayers: "Players online",
+    chartConnections: "New connections",
+    chartErrors: "Errors",
+    chartHourly: "hourly buckets",
+    chartRaw: "10-second samples",
+    chartEmpty: "Nothing has been sampled yet. Samples are taken every ten seconds, so a freshly started proxy has a short wait.",
     title: 'Dashboard',
     crumb: 'live',
     onlinePlayers: 'Players online',
