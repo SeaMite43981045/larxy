@@ -10,7 +10,7 @@
     "preview": "vite preview"
   },
   "dependencies": {
-    "@vicons/ionicons5": "0.13.0",
+    "@lucide/vue": "1.52.0",
     "naive-ui": "2.45.3",
     "pinia": "4.0.3",
     "vue": "3.5.43",

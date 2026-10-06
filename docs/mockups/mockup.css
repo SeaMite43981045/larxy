@@ -1,0 +1,245 @@
+/* larxy 控制台 UI 样稿 —— 三套风格共用一份结构与标记，只有样式不同。
+ *
+ * 默认值就是样稿 A（克制）的取值；B/C 只覆盖真正不同的那十几条属性。
+ * 这样做是有意的：如果三套样稿各写一份 CSS，比较就变成了"哪份写得多"，
+ * 而不是"哪种视觉语言更合适"。
+ *
+ * 图标几何、数字对齐、表格重置这些必须一致的东西放在最前面，任何变体都不覆盖。
+ */
+
+/* ---------------------------------------------------------------- 共用原语 */
+
+:root {
+  --sans: system-ui, -apple-system, "Segoe UI", Roboto, "Noto Sans SC", "Microsoft YaHei", sans-serif;
+  --mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace;
+}
+
+* { box-sizing: border-box; }
+
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--text);
+  font: 13px/1.5 var(--sans);
+  -webkit-font-smoothing: antialiased;
+}
+
+/* Lucide 几何：24 单位画布、2px 描边、圆头圆角。显示成 16px 时约合 1.3px，
+   这是该图标集预期的视觉重量。路径本身以内联 SVG sprite 的形式放在页面里。 */
+.ic {
+  width: 16px; height: 16px; flex: 0 0 auto;
+  fill: none; stroke: currentColor; stroke-width: 2;
+  stroke-linecap: round; stroke-linejoin: round;
+}
+.ic.sm { width: 14px; height: 14px; }
+.ic.lg { width: 20px; height: 20px; }
+
+.num { font-variant-numeric: tabular-nums; text-align: right; }
+.mono { font-family: var(--mono); }
+.muted { color: var(--text-2); }
+.faint { color: var(--text-3); }
+
+table { width: 100%; border-collapse: collapse; }
+
+.legend { display: flex; gap: 16px; font-size: 11.5px; color: var(--text-3); }
+.legend .sw { display: inline-block; width: 10px; height: 3px; border-radius: 2px; vertical-align: middle; margin-right: 6px; }
+
+.spark { width: 100%; height: 126px; display: block; }
+.spark .a { fill: none; stroke: var(--accent); stroke-width: 1.6; }
+.spark .b { fill: none; stroke: var(--line-2); stroke-width: 1.6; }
+
+/* ------------------------------------------------------- 结构（默认 = 样稿 A） */
+
+.app { display: flex; min-height: 100vh; }
+
+.side {
+  width: 216px; flex: 0 0 216px; padding: 18px 12px;
+  background: var(--side-bg); border-right: 1px solid var(--border);
+  display: flex; flex-direction: column; gap: 24px;
+}
+.brand { display: flex; align-items: center; gap: 9px; padding: 0 8px; }
+.brand .mark { width: 22px; height: 22px; border-radius: var(--mark-radius); background: var(--accent); color: var(--mark-fg); display: grid; place-items: center; flex: 0 0 auto; }
+.brandname { font-size: 13.5px; font-weight: 600; letter-spacing: -.01em; color: var(--side-text-on); }
+.brandname em { font-style: normal; font-weight: 400; font-size: 11px; color: var(--side-text); margin-left: 2px; }
+
+.nav { display: flex; flex-direction: column; gap: var(--nav-gap); }
+.nav a {
+  display: flex; align-items: center; gap: 9px; padding: var(--nav-pad);
+  border-radius: var(--radius-sm); color: var(--side-text); text-decoration: none; font-size: 13px;
+}
+.nav a:hover { background: var(--side-hover); color: var(--side-text-on); }
+.nav a.on { background: var(--side-active-bg); color: var(--side-active-fg); font-weight: var(--nav-active-weight, 500); }
+.nav a.on .ic { color: var(--side-active-icon); }
+.side-foot { margin-top: auto; padding: 0 8px; font-size: 11px; color: var(--side-text); line-height: 1.8; }
+.side-foot code { font-family: var(--mono); font-size: 11px; }
+
+.main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.top {
+  height: var(--top-h); display: flex; align-items: center; justify-content: space-between; gap: 16px;
+  padding: 0 32px; background: var(--top-bg); border-bottom: 1px solid var(--border);
+  box-shadow: var(--top-shadow, none);
+}
+.title { display: flex; align-items: baseline; gap: 8px; }
+.title h1 { margin: 0; font-size: 14px; font-weight: 600; letter-spacing: -.01em; }
+.crumb { font-size: 12px; color: var(--text-3); }
+.actions { display: flex; align-items: center; gap: 6px; }
+.divider { width: 1px; height: 18px; background: var(--border); margin: 0 6px; }
+.who { display: flex; align-items: center; gap: 7px; font-size: 12.5px; cursor: pointer; }
+.avatar { width: 24px; height: 24px; border-radius: 50%; background: var(--accent); color: var(--mark-fg); font-size: 11px; font-weight: 600; display: grid; place-items: center; }
+
+.btn {
+  height: var(--btn-h); padding: 0 10px; border-radius: var(--radius-sm);
+  border: 1px solid var(--border-strong); background: var(--btn-bg); color: var(--text);
+  font: inherit; font-size: 12px; cursor: pointer; display: inline-flex; align-items: center; gap: 6px;
+}
+.btn:hover { background: var(--hover); }
+.btn.ghost { border-color: transparent; background: transparent; color: var(--text-2); }
+.btn.ghost:hover { background: var(--hover); color: var(--text); }
+.btn.primary { background: var(--accent); border-color: var(--accent); color: var(--mark-fg); }
+.btn.sm { height: calc(var(--btn-h) - 2px); font-size: 11.5px; }
+
+.content { padding: var(--content-pad); max-width: var(--content-max); width: 100%; display: flex; flex-direction: column; gap: var(--section-gap); }
+
+.stats { display: grid; grid-template-columns: repeat(4, 1fr); border-top: var(--stats-border); border-bottom: var(--stats-border); gap: var(--stats-gap, 0); }
+.stat { padding: var(--stat-pad); background: var(--stat-bg, transparent); border-radius: var(--radius); }
+.stat + .stat { border-left: var(--stat-divider, 1px solid var(--border)); padding-left: var(--stat-pl, 20px); }
+.stat .k { font-size: 11px; color: var(--text-3); text-transform: var(--stat-k-transform, uppercase); letter-spacing: .06em; }
+.stat .v { margin-top: 5px; font-size: 25px; font-weight: 600; letter-spacing: -.02em; font-variant-numeric: tabular-nums; }
+.stat .v small { font-size: 12px; font-weight: 400; color: var(--text-3); margin-left: 4px; }
+.stat .sub { margin-top: 5px; font-size: 11px; color: var(--text-2); display: flex; align-items: center; gap: 4px; }
+.stat .sub.up { color: var(--ok); }
+
+.grid2 { display: grid; grid-template-columns: 1.35fr 1fr; gap: var(--section-gap); }
+
+.card { border: 1px solid var(--border); border-radius: var(--radius); background: var(--panel); box-shadow: var(--card-shadow, none); overflow: hidden; }
+.card .hd { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 11px 16px; border-bottom: 1px solid var(--border); background: var(--card-hd-bg, transparent); }
+.card .hd b { font-size: 12.5px; font-weight: var(--card-title-weight, 550); }
+.card .hd .faint { font-size: 11px; }
+.card .bd { padding: 14px 16px 10px; }
+
+th {
+  text-align: left; font-size: var(--th-size); font-weight: var(--th-weight); color: var(--text-3);
+  text-transform: var(--th-transform); letter-spacing: .06em;
+  padding: var(--th-pad); border-bottom: 1px solid var(--border); background: var(--th-bg, transparent);
+}
+td { padding: var(--td-pad); font-size: var(--td-size); border-bottom: 1px solid var(--border); vertical-align: middle; }
+tr:last-child td { border-bottom: 0; }
+tbody tr:hover { background: var(--row-hover); }
+
+.badge { display: inline-flex; align-items: center; gap: 5px; font-size: 11.5px; color: var(--text-2); }
+.badge.ok { color: var(--ok); }
+.badge.bad { color: var(--bad); }
+
+/* 样稿切换条（不属于产品 UI，只是为了对比方便） */
+.switcher {
+  position: fixed; left: 50%; transform: translateX(-50%); bottom: 16px; z-index: 20;
+  display: flex; align-items: center; gap: 4px; padding: 5px;
+  background: var(--panel); border: 1px solid var(--border-strong); border-radius: 999px;
+  box-shadow: 0 6px 24px rgba(0,0,0,.16); font-size: 12px;
+}
+.switcher span { color: var(--text-3); padding: 0 8px 0 10px; }
+.switcher button {
+  border: 0; background: transparent; color: var(--text-2); font: inherit; font-size: 12px;
+  padding: 5px 12px; border-radius: 999px; cursor: pointer;
+}
+.switcher button:hover { background: var(--hover); color: var(--text); }
+.switcher button.on { background: var(--accent); color: var(--mark-fg); }
+
+/* ================================================================ 样稿 A：克制
+ * Linear / Vercel 风。细边框、无阴影、留白多、单一强调色。密度最低，最安静。 */
+[data-variant="a"] {
+  --bg: #fff; --panel: #fff; --hover: #f4f4f5; --row-hover: #fafafa;
+  --border: #e8e8ea; --border-strong: #d6d6da; --line-2: #d6d6da;
+  --text: #18181b; --text-2: #6b6b74; --text-3: #a1a1aa;
+  --accent: #4f46e5; --ok: #16a34a; --bad: #dc2626; --mark-fg: #fff;
+  --side-bg: #fafafa; --side-text: #6b6b74; --side-text-on: #18181b; --side-hover: #f4f4f5;
+  --side-active-bg: #f4f4f5; --side-active-fg: #18181b; --side-active-icon: #4f46e5;
+  --top-bg: #fff; --top-h: 52px; --top-shadow: none;
+  --radius: 6px; --radius-sm: 6px; --mark-radius: 6px;
+  --btn-h: 28px; --btn-bg: transparent;
+  --nav-gap: 1px; --nav-pad: 7px 8px;
+  --content-pad: 26px 32px 60px; --content-max: 1180px; --section-gap: 22px;
+  --stats-border: 1px solid var(--border); --stat-pad: 15px 20px 15px 0; --stat-pl: 20px;
+  --stat-k-transform: uppercase; --card-shadow: none; --card-title-weight: 550;
+  --th-size: 10.5px; --th-weight: 500; --th-transform: uppercase; --th-pad: 9px 16px;
+  --td-pad: 10px 16px; --td-size: 12.5px;
+}
+[data-variant="a"][data-theme="dark"] {
+  --bg: #0b0b0d; --panel: #0b0b0d; --hover: #1a1a1d; --row-hover: #111113;
+  --border: #232327; --border-strong: #313137; --line-2: #313137;
+  --text: #ededf0; --text-2: #8b8b94; --text-3: #5c5c66;
+  --accent: #818cf8; --ok: #4ade80; --bad: #f87171;
+  --side-bg: #111113; --side-text: #8b8b94; --side-text-on: #ededf0; --side-hover: #1a1a1d;
+  --side-active-bg: #1a1a1d; --side-active-fg: #ededf0; --side-active-icon: #818cf8;
+  --top-bg: #0b0b0d;
+}
+
+/* ============================================================ 样稿 B：经典后台
+ * Ant Design Pro 风。深色侧栏 + 白色卡片 + 阴影 + 常规密度。最熟悉、最好上手。 */
+[data-variant="b"] {
+  --bg: #f0f2f5; --panel: #fff; --hover: rgba(0,0,0,.04); --row-hover: #fafafa;
+  --border: #f0f0f0; --border-strong: #d9d9d9; --line-2: #d9d9d9;
+  --text: rgba(0,0,0,.88); --text-2: rgba(0,0,0,.65); --text-3: rgba(0,0,0,.45);
+  --accent: #1677ff; --ok: #52c41a; --bad: #ff4d4f; --mark-fg: #fff;
+  --side-bg: #001529; --side-text: rgba(255,255,255,.65); --side-text-on: #fff; --side-hover: rgba(255,255,255,.08);
+  --side-active-bg: #1677ff; --side-active-fg: #fff; --side-active-icon: #fff;
+  --top-bg: #fff; --top-h: 56px; --top-shadow: 0 1px 4px rgba(0,21,41,.08);
+  --radius: 8px; --radius-sm: 8px; --mark-radius: 6px;
+  --btn-h: 32px; --btn-bg: #fff;
+  --nav-gap: 4px; --nav-pad: 0 14px;
+  --content-pad: 24px; --content-max: 1240px; --section-gap: 16px;
+  --stats-border: 0; --stat-pad: 20px 24px; --stat-pl: 24px;
+  --stat-k-transform: none; --card-shadow: 0 1px 2px rgba(0,0,0,.03), 0 1px 6px -1px rgba(0,0,0,.02);
+  --card-title-weight: 600; --th-bg: #fafafa;
+  --th-size: 13px; --th-weight: 600; --th-transform: none; --th-pad: 12px 16px;
+  --td-pad: 12px 16px; --td-size: 13.5px;
+  --stats-gap: 16px; --stat-divider: 0; --stat-bg: #fff;
+}
+[data-variant="b"] .side { width: 232px; flex: 0 0 232px; padding: 8px; gap: 8px; border-right: 0; }
+[data-variant="b"] .brand { height: 48px; padding: 0 12px; }
+[data-variant="b"] .brand .mark { width: 24px; height: 24px; }
+[data-variant="b"] .nav a { height: 40px; }
+[data-variant="b"] .side-foot { padding: 12px 12px 4px; }
+[data-variant="b"] .stat { display: flex; align-items: center; justify-content: space-between; }
+[data-variant="b"] .stat .k { font-size: 14px; color: var(--text-3); }
+[data-variant="b"] .stat .sub { display: none; }
+[data-variant="b"][data-theme="dark"] {
+  --bg: #0f0f0f; --panel: #1f1f1f; --hover: rgba(255,255,255,.08); --row-hover: #262626;
+  --border: #303030; --border-strong: #424242;
+  --text: rgba(255,255,255,.85); --text-2: rgba(255,255,255,.65); --text-3: rgba(255,255,255,.45);
+  --accent: #1668dc; --side-bg: #0d1117; --top-bg: #1f1f1f; --th-bg: #262626; --stat-bg: #1f1f1f;
+  --btn-bg: #1f1f1f;
+}
+
+/* ========================================================== 样稿 C：运维控制台
+ * Grafana / 终端风。默认深色、行高密、数值等宽、状态色彩强烈、图表优先。 */
+[data-variant="c"] {
+  --bg: #111217; --panel: #181b1f; --hover: rgba(255,255,255,.06); --row-hover: #1c2024;
+  --border: #2a2d33; --border-strong: #3a3f47; --line-2: #4a5058;
+  --text: #d8d9da; --text-2: #9aa0a6; --text-3: #6c7278;
+  --accent: #ff9830; --ok: #73bf69; --bad: #f2495c; --mark-fg: #111217;
+  --side-bg: #0e1013; --side-text: #8b9196; --side-text-on: #e6e7e8; --side-hover: rgba(255,255,255,.05);
+  --side-active-bg: rgba(255,152,48,.14); --side-active-fg: #ff9830; --side-active-icon: #ff9830;
+  --top-bg: #181b1f; --top-h: 46px; --top-shadow: none;
+  --radius: 4px; --radius-sm: 3px; --mark-radius: 3px;
+  --btn-h: 26px; --btn-bg: #22262b;
+  --nav-gap: 0; --nav-pad: 8px 10px;
+  --content-pad: 16px 18px 56px; --content-max: 1500px; --section-gap: 12px;
+  --stats-border: 0; --stat-pad: 12px 14px; --stat-pl: 14px;
+  --stat-k-transform: none; --card-shadow: none; --card-title-weight: 600;
+  --card-hd-bg: #1c2024;
+  --th-size: 11px; --th-weight: 500; --th-transform: uppercase; --th-pad: 7px 12px; --th-bg: #1c2024;
+  --td-pad: 6px 12px; --td-size: 12.5px;
+  --stats-gap: 10px; --stat-divider: 0; --stat-bg: #181b1f;
+}
+[data-variant="c"] .side { width: 200px; flex: 0 0 200px; padding: 10px 8px; gap: 14px; }
+[data-variant="c"] .nav a { font-size: 12.5px; font-weight: var(--nav-active-weight, 400); }
+[data-variant="c"] .nav a.on { font-weight: 600; box-shadow: inset 2px 0 0 var(--accent); }
+[data-variant="c"] .stat { box-shadow: inset 3px 0 0 var(--accent); border: 1px solid var(--border); }
+[data-variant="c"] .stat .v { font-family: var(--mono); font-size: 22px; }
+[data-variant="c"] .stat .sub { font-family: var(--mono); font-size: 10.5px; }
+[data-variant="c"] .content { max-width: 1500px; }
+[data-variant="c"] .card .hd { padding: 8px 12px; }
+[data-variant="c"] .card .bd { padding: 10px 12px 6px; }
+[data-variant="c"] .spark { height: 150px; }
+[data-variant="c"] table td.mono, [data-variant="c"] table td.num { font-size: 12px; }
