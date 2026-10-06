@@ -530,6 +530,17 @@ function canGrant(permission: string): boolean {
 
 <style scoped>
 
+/* The suffix holds action buttons, not tabs, so the underline stops before it
+   rather than running beneath them and making the buttons read as tabs.
+  
+   naive-ui draws that line on the suffix by design (line-type > top) with a
+   selector of specificity (0,5,0), and injects it at runtime; :deep() alone
+   compiles to (0,2,0) and loses. Hence !important on this one property, with the
+   selector kept to the bare class so it matches whatever modifiers are applied. */
+:deep(.n-tabs-nav__suffix) {
+  border-bottom: 0 !important;
+}
+
 .roles {
   display: flex;
   flex-direction: column;
