@@ -170,6 +170,9 @@ func run() error {
 		MaxConnectionsPerIP: cfg.Proxy.Access.MaxConnectionsPerIP,
 		BanAfterStrikes:     cfg.Proxy.Access.BanAfterStrikes,
 		BanMinutes:          cfg.Proxy.Access.BanMinutes,
+		AllowNames:          cfg.Proxy.Access.Players.Allow,
+		DenyNames:           cfg.Proxy.Access.Players.Deny,
+		DenyMessage:         cfg.Proxy.Access.Players.Message,
 	}, nil)
 	if err != nil {
 		return err

@@ -39,6 +39,9 @@ var (
 	// maintenance. It is a configured state, so it is logged as such rather than
 	// as a failure.
 	ErrMaintenance = errors.New("proxy: instance is in maintenance")
+	// ErrRefused marks a connection refused by the player name rules. Like
+	// maintenance it is a configured state, so it is not logged as a failure.
+	ErrRefused = errors.New("proxy: the player name is not allowed")
 
 	// refusalDrainTimeout bounds how long a refused login is given to close its own
 	// side after being told why. It only has to outlast a client reading one packet.
@@ -141,6 +144,8 @@ func (sess Session) Result() string {
 		return "no_backend"
 	case errors.Is(sess.Err, ErrMaintenance):
 		return "maintenance"
+	case errors.Is(sess.Err, ErrRefused):
+		return "refused"
 	case sess.Err == nil:
 		return "ok"
 	case isNormalClose(sess.Err):
@@ -285,6 +290,14 @@ func (s *Server) admit(addr netip.Addr) access.Decision {
 		return access.Decision{Allowed: true}
 	}
 	return s.opts.Access.Allow(addr)
+}
+
+// admitName applies the player name rules, if any are configured.
+func (s *Server) admitName(name string) access.Decision {
+	if s.opts.Access == nil {
+		return access.Decision{Allowed: true}
+	}
+	return s.opts.Access.AllowName(name)
 }
 
 // release balances admit for a connection that has ended.
@@ -575,25 +588,40 @@ func (s *Server) handle(ctx context.Context, conn net.Conn, ln Listener) {
 		return
 	}
 
-	// bungee_legacy cannot dial yet. Its forwarding fields carry a UUID derived
-	// from the player name, and the name only arrives in the login start, which
-	// comes after the handshake — so for this one mode the login start is read
-	// first, and forwarded once the backend is up.
+	// The login start is read before the backend is dialled whenever something
+	// depends on the player's name. BungeeCord forwarding needs it to build the
+	// handshake's forwarding fields; the name rules need it to decide whether to
+	// connect at all. Deciding either after the backend had been told who is
+	// joining would be too late to matter.
 	//
-	// Only for a login. A status ping needs no forwarding fields and is forwarded
-	// with its handshake untouched, which is also what BungeeCord does.
+	// Only for a login. A status ping has no name and is forwarded with its
+	// handshake untouched, which is also what BungeeCord does.
 	var (
-		bungeeLoginStart []byte
-		bungeeForwarded  bool
+		loginStart     []byte
+		loginForwarded bool
 	)
-	if instance.Forwarding == router.ForwardBungeeLegacy && hs.WantsLogin() {
+	needsName := instance.Forwarding == router.ForwardBungeeLegacy ||
+		(s.opts.Access != nil && s.opts.Access.HasNameRules())
+	if needsName && hs.WantsLogin() {
 		raw, readErr := s.readLoginStart(conn, fr, &sess, tracked)
 		if readErr != nil {
+			// Without the name there is no way to tell whether this player is
+			// allowed, and carrying on would let a client past the rules by sending a
+			// login start that does not parse. Refusing is the only safe answer.
 			sess.Err = readErr
 			return
 		}
-		bungeeLoginStart = raw
-		bungeeForwarded = true
+		loginStart = raw
+		loginForwarded = true
+
+		if decision := s.admitName(sess.PlayerName); !decision.Allowed {
+			sess.Err = ErrRefused
+			s.opts.Logger.Info("connection refused",
+				"client_ip", sess.ClientAddr, "host", sess.Host,
+				"player", sess.PlayerName, "reason", decision.Reason)
+			s.refuseLogin(conn, hs, s.opts.Access.DenyMessage())
+			return
+		}
 	}
 
 	dialCtx, cancel := context.WithTimeout(ctx, s.opts.BackendDialTimeout)
@@ -641,7 +669,7 @@ func (s *Server) handle(ctx context.Context, conn net.Conn, ln Listener) {
 	// identity is unchanged by forwarding it; what forwarding gains is the
 	// client address.
 	handshakeOut := handshakeFrame.Raw
-	if bungeeForwarded {
+	if instance.Forwarding == router.ForwardBungeeLegacy && loginForwarded {
 		handshakeOut = mcproto.EncodeBungeeHandshake(
 			hs.ProtocolVersion, hs.ServerAddress, hs.ServerPort, hs.NextState,
 			sess.ClientAddr, mcproto.OfflineUUID(sess.PlayerName), "[]")
@@ -651,8 +679,8 @@ func (s *Server) handle(ctx context.Context, conn net.Conn, ln Listener) {
 		return
 	}
 
-	if bungeeForwarded {
-		if _, err := writeAll(tracked.UpWriter(upstream), bungeeLoginStart); err != nil {
+	if loginForwarded {
+		if _, err := writeAll(tracked.UpWriter(upstream), loginStart); err != nil {
 			sess.Err = fmt.Errorf("forward login start: %w", err)
 			return
 		}
@@ -677,7 +705,7 @@ func (s *Server) handle(ctx context.Context, conn net.Conn, ln Listener) {
 		halfCloseWrite(conn)
 	}()
 
-	sess.BytesUp = s.pumpClient(upstream, conn, fr, hs, &sess, tracked, bungeeForwarded)
+	sess.BytesUp = s.pumpClient(upstream, conn, fr, hs, &sess, tracked, loginForwarded)
 	halfCloseWrite(upstream)
 
 	wg.Wait()
@@ -965,6 +993,8 @@ func (s *Server) logSession(sess Session) {
 	case errors.Is(sess.Err, ErrMaintenance):
 		// A configured state, already logged where it was decided.
 		s.opts.Logger.Debug("session refused for maintenance", attrs...)
+	case errors.Is(sess.Err, ErrRefused):
+		s.opts.Logger.Debug("session refused by the name rules", attrs...)
 	default:
 		attrs = append(attrs, "error", sess.Err)
 		s.opts.Logger.Warn("session ended with an error", attrs...)

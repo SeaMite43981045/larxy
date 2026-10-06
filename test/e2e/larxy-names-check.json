@@ -1,0 +1,44 @@
+{
+  "panel": {
+    "bind": "127.0.0.1:23068"
+  },
+  "database": {
+    "path": "data/larxy-names-check.db"
+  },
+  "log": {
+    "level": "info"
+  },
+  "proxy": {
+    "listeners": [
+      {
+        "bind": "127.0.0.1:25579"
+      }
+    ],
+    "instances": [
+      {
+        "name": "capture",
+        "address": "127.0.0.1:35577",
+        "enabled": true,
+        "weight": 1,
+        "forwarding": "none"
+      }
+    ],
+    "routes": [
+      {
+        "name": "capture",
+        "hosts": ["capture.larxy.test"],
+        "instances": ["capture"]
+      }
+    ],
+    "status_version_name": "larxy",
+    "unmatched_motd": "No larxy route for this address",
+    "backend_down_motd": "This backend is currently unavailable",
+    "answer_unmatched_status": true,
+    "access": {
+      "players": {
+        "deny": ["LarxyDenied"],
+        "message": "This name is not allowed here."
+      }
+    }
+  }
+}

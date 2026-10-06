@@ -362,6 +362,25 @@ type AccessConfig struct {
 	// Zero disables the ban.
 	BanAfterStrikes int `json:"ban_after_strikes"`
 	BanMinutes      int `json:"ban_minutes"`
+
+	// Players are the name rules. They are evaluated once the login start has
+	// arrived — the earliest a name exists — and a refusal happens before the
+	// backend is told anything, so a refused player never reaches it.
+	Players PlayerRules `json:"players"`
+}
+
+// PlayerRules is the name allow and deny list.
+//
+// Names are matched case-insensitively, because Minecraft treats them that way
+// for uniqueness: a case-sensitive rule would admit "notch" while the server
+// considered it the same account as "Notch".
+type PlayerRules struct {
+	Allow []string `json:"allow"`
+	Deny  []string `json:"deny"`
+	// Message is shown to a refused player. Empty uses a built-in default,
+	// because an empty disconnect reason leaves them with a protocol error
+	// instead of an explanation.
+	Message string `json:"message"`
 }
 
 // DataPlaneTimeouts are the resolved data plane deadlines.

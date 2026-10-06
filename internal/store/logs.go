@@ -191,6 +191,7 @@ func SessionLogResults() []string {
 		"no_route",
 		"no_backend",
 		"maintenance",
+		"refused",
 		"legacy_ping",
 		"error",
 	}

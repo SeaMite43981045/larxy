@@ -27,6 +27,14 @@ type Policy struct {
 	allow []netip.Prefix
 	deny  []netip.Prefix
 
+	// Player names, matched case-insensitively. Minecraft treats names as
+	// case-insensitive for uniqueness, so a rule that was case-sensitive would
+	// admit "notch" while the server considered it the same account as "Notch".
+	allowNames map[string]struct{}
+	denyNames  map[string]struct{}
+	// denyMessage is what a refused player is told.
+	denyMessage string
+
 	perSecond float64
 	burst     float64
 
@@ -83,6 +91,15 @@ type Options struct {
 
 	BanAfterStrikes int
 	BanMinutes      int
+
+	// AllowNames and DenyNames are player names. As with addresses, the allow
+	// list wins: a name on both is allowed.
+	AllowNames []string
+	DenyNames  []string
+	// DenyMessage is shown to a player whose name is refused. It has a default
+	// because an empty disconnect reason leaves the player with a protocol error
+	// rather than an explanation.
+	DenyMessage string
 }
 
 // New builds a policy, rejecting configuration that cannot mean anything.
@@ -132,9 +149,77 @@ func New(opts Options, now func() time.Time) (*Policy, error) {
 		return nil, fmt.Errorf("access: ban_after_strikes is set but ban_minutes is 0, so a ban would expire at once")
 	}
 
+	p.allowNames = nameSet(opts.AllowNames)
+	p.denyNames = nameSet(opts.DenyNames)
+	p.denyMessage = strings.TrimSpace(opts.DenyMessage)
+	if p.denyMessage == "" {
+		p.denyMessage = defaultDenyMessage
+	}
+
 	p.global.tokens = p.globalBurst
 	p.global.lastRefill = now()
 	return p, nil
+}
+
+// defaultDenyMessage is what a refused player is told when nothing is configured.
+const defaultDenyMessage = "You are not allowed on this server."
+
+// nameSet folds names for case-insensitive lookup.
+func nameSet(names []string) map[string]struct{} {
+	if len(names) == 0 {
+		return nil
+	}
+	out := make(map[string]struct{}, len(names))
+	for _, name := range names {
+		trimmed := strings.TrimSpace(name)
+		if trimmed == "" {
+			continue
+		}
+		out[strings.ToLower(trimmed)] = struct{}{}
+	}
+	return out
+}
+
+// HasNameRules reports whether a player name could be refused, which is what
+// tells the data plane whether it must read a login start before dialling a
+// backend.
+func (p *Policy) HasNameRules() bool {
+	return len(p.allowNames) > 0 || len(p.denyNames) > 0
+}
+
+// DenyMessage is the reason a refused player is given.
+func (p *Policy) DenyMessage() string {
+	if p == nil || p.denyMessage == "" {
+		return defaultDenyMessage
+	}
+	return p.denyMessage
+}
+
+// AllowName decides whether a player may join.
+//
+// It is a separate question from Allow and is asked later, because a name is only
+// known once the login start has arrived — which is after the handshake the address
+// rules are applied at.
+//
+// The allow list wins over the deny list, as it does for addresses.
+func (p *Policy) AllowName(name string) Decision {
+	if p == nil {
+		return Decision{Allowed: true}
+	}
+	key := strings.ToLower(name)
+
+	if len(p.allowNames) > 0 {
+		if _, ok := p.allowNames[key]; ok {
+			return Decision{Allowed: true}
+		}
+		// With an allow list configured, a name that is not on it is refused. That
+		// is the only reading of an allow list that means anything.
+		return Decision{Allowed: false, Reason: "the player name is not on the allow list"}
+	}
+	if _, ok := p.denyNames[key]; ok {
+		return Decision{Allowed: false, Reason: "the player name is on the deny list"}
+	}
+	return Decision{Allowed: true}
 }
 
 func parsePrefixes(field string, values []string) ([]netip.Prefix, error) {
