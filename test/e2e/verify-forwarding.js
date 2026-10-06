@@ -40,13 +40,18 @@ const VERSION = process.env.LARXY_MC_VERSION || '26.1'
 
 const PROXY_INSTANCE = 'e2e-fwd-proxy'
 const PLAIN_INSTANCE = 'e2e-fwd-plain'
+const BUNGEE_INSTANCE = 'e2e-fwd-bungee'
 const PROXY_ROUTE = 'e2e-fwd-proxy-route'
 const PLAIN_ROUTE = 'e2e-fwd-plain-route'
+const BUNGEE_ROUTE = 'e2e-fwd-bungee-route'
 const PROXY_HOST = 'fwd-proxy.larxy.test'
 const PLAIN_HOST = 'fwd-plain.larxy.test'
+const BUNGEE_HOST = 'fwd-bungee.larxy.test'
 
 const PROXY_BACKEND_PORT = 35566
 const PLAIN_BACKEND_PORT = 35567
+const BUNGEE_BACKEND_PORT = 35568
+const BUNGEE_PLAYER = 'LarxyBungee'
 
 const SIGNATURE = Buffer.from([0x0d, 0x0a, 0x0d, 0x0a, 0x00, 0x0d, 0x0a, 0x51, 0x55, 0x49, 0x54, 0x0a])
 
@@ -134,11 +139,77 @@ function captureFirstBytes(port) {
   })
 }
 
+/**
+ * Logs in through larxy, ignoring that the capture backend never answers.
+ *
+ * A status ping is not enough for BungeeCord forwarding: its fields carry the
+ * player name, which only a login sends.
+ */
+async function loginThroughProxy(host, username) {
+  return new Promise((resolve) => {
+    const client = mc.createClient({
+      host,
+      port: PROXY_PORT,
+      username,
+      version: VERSION,
+      auth: 'offline',
+    })
+    client.on('error', () => {})
+    client.on('end', () => {})
+    setTimeout(() => {
+      try {
+        client.end()
+      } catch {
+        // Already gone; nothing to do.
+      }
+      resolve()
+    }, 1500)
+  })
+}
+
 /** Connects through larxy, ignoring the failure the capture backend causes. */
 async function dialThroughProxy(host) {
   return new Promise((resolve) => {
     mc.ping({ host, port: PROXY_PORT, version: VERSION }, () => resolve())
   })
+}
+
+/** The offset just past the handshake at the start of the buffer. */
+function handshakeEnd(buf) {
+  let offset = 0
+  const readVarInt = () => {
+    let result = 0
+    let shift = 0
+    for (let i = 0; i < 5; i++) {
+      const byte = buf[offset++]
+      result |= (byte & 0x7f) << shift
+      if ((byte & 0x80) === 0) return result
+      shift += 7
+    }
+    return null
+  }
+  const length = readVarInt()
+  if (length === null) return null
+  return offset + length
+}
+
+/** Decodes the login start frame at an offset, or null if it is not one. */
+function readLoginStart(buf, offset) {
+  if (offset === null || offset >= buf.length) return null
+  let cursor = offset
+  let length = 0
+  let shift = 0
+  for (let i = 0; i < 5; i++) {
+    const byte = buf[cursor++]
+    length |= (byte & 0x7f) << shift
+    if ((byte & 0x80) === 0) break
+    shift += 7
+  }
+  const packetId = buf[cursor++]
+  if (packetId !== 0x00) return null
+  const nameLength = buf[cursor++]
+  const name = buf.slice(cursor, cursor + nameLength).toString('utf8')
+  return { length, name }
 }
 
 /** Decodes the handshake at the start of a buffer. Returns null if it is not one. */
@@ -169,6 +240,23 @@ function readHandshake(buf) {
   offset += hostLength
   const port = buf.readUInt16BE(offset)
   return { length, protocol, host, port }
+}
+
+const crypto = require('crypto')
+
+/**
+ * The offline-mode UUID, computed here rather than taken from larxy.
+ *
+ * Independent implementations agreeing is worth far more than one implementation
+ * agreeing with itself: if larxy has the derivation subtly wrong, a test that
+ * asked larxy what it thought the UUID should be would pass anyway.
+ */
+function offlineUUID(name) {
+  const sum = crypto.createHash('md5').update('OfflinePlayer:' + name, 'utf8').digest()
+  sum[6] = (sum[6] & 0x0f) | 0x30
+  sum[8] = (sum[8] & 0x3f) | 0x80
+  const hex = sum.toString('hex')
+  return [hex.slice(0, 8), hex.slice(8, 12), hex.slice(12, 16), hex.slice(16, 20), hex.slice(20)].join('-')
 }
 
 function parseProxyV2(buf) {
@@ -202,6 +290,7 @@ async function main() {
   for (const [name, port, forwarding] of [
     [PROXY_INSTANCE, PROXY_BACKEND_PORT, 'proxy_v2'],
     [PLAIN_INSTANCE, PLAIN_BACKEND_PORT, 'none'],
+    [BUNGEE_INSTANCE, BUNGEE_BACKEND_PORT, 'bungee_legacy'],
   ]) {
     const res = await api('POST', '/api/instances', {
       name,
@@ -213,6 +302,7 @@ async function main() {
   for (const [name, host, target] of [
     [PROXY_ROUTE, PROXY_HOST, PROXY_INSTANCE],
     [PLAIN_ROUTE, PLAIN_HOST, PLAIN_INSTANCE],
+    [BUNGEE_ROUTE, BUNGEE_HOST, BUNGEE_INSTANCE],
   ]) {
     const res = await api('POST', '/api/routes', { name, hosts: [host], instances: [target] })
     checkThat(`create route ${name}`, res.status === 200 || res.status === 409, res.body)
@@ -271,21 +361,41 @@ async function main() {
     check('carrying the requested hostname', plainHandshake.host, PLAIN_HOST)
   }
 
-  console.log('\n== bungee_legacy is refused rather than silently ignored ==')
-  const bungee = await api('POST', '/api/instances', {
-    name: 'e2e-fwd-bungee',
-    address: '127.0.0.1:35568',
-    forwarding: 'bungee_legacy',
-  })
-  check('configuring an unimplemented mode is a 400', bungee.status, 400)
-  checkThat(
-    'and the message says why',
-    typeof bungee.body?.error === 'string' && bungee.body.error.includes('bungee_legacy'),
-    bungee.body,
-  )
+  console.log('\n== bungee_legacy: the address travels in the handshake ==')
+  const bungeeCapture = captureFirstBytes(BUNGEE_BACKEND_PORT)
+  await loginThroughProxy(BUNGEE_HOST, BUNGEE_PLAYER)
+  const bungeeBytes = await bungeeCapture
+
+  checkThat('bytes were received', bungeeBytes.length > 0, bungeeBytes.length)
+  // A connection-level header belongs to proxy_v2, not to this mode, and sending
+  // one would make a backend without PROXY protocol support drop the connection.
+  check('no PROXY header is sent', bungeeBytes.slice(0, 12).equals(SIGNATURE), false)
+
+  const bungeeHandshake = readHandshake(bungeeBytes)
+  checkThat('the handshake parses', bungeeHandshake !== null, bungeeBytes.toString('hex'))
+  if (bungeeHandshake) {
+    const parts = bungeeHandshake.host.split('\u0000')
+    check('the address carries four fields', parts.length, 4)
+    check('the first is the hostname the client asked for', parts[0], BUNGEE_HOST)
+    check('the second is the client address', parts[1], '127.0.0.1')
+    check(
+      'the third is the offline UUID for the name, computed independently',
+      parts[2],
+      offlineUUID(BUNGEE_PLAYER),
+    )
+    check('the fourth is an empty properties array', parts[3], '[]')
+  }
+
+  // The login start has to follow the rewritten handshake, or the backend never
+  // learns who is connecting.
+  const bungeeLoginStart = readLoginStart(bungeeBytes, handshakeEnd(bungeeBytes))
+  checkThat('the login start is forwarded after the handshake', bungeeLoginStart !== null, bungeeBytes.toString('hex'))
+  if (bungeeLoginStart) {
+    check('and carries the player name', bungeeLoginStart.name, BUNGEE_PLAYER)
+  }
 
   console.log('\n== clean up ==')
-  for (const name of [PROXY_ROUTE, PLAIN_ROUTE]) {
+  for (const name of [PROXY_ROUTE, PLAIN_ROUTE, BUNGEE_ROUTE]) {
     await api('DELETE', `/api/routes/${name}`)
   }
   for (const name of [PROXY_INSTANCE, PLAIN_INSTANCE, 'e2e-fwd-bungee']) {

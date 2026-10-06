@@ -89,8 +89,8 @@ export default {
     forwardingProxyV2: 'PROXY protocol v2',
     forwardingProxyV2Hint: '推荐。仅 Paper 系原生支持，Fabric / Forge 需要额外 mod',
     forwardingBungee: 'BungeeCord 传统注入',
-    forwardingBungeeHint: '兼容性最广，但要求后端 online-mode=false，后端将不再校验正版',
-    forwardingUnavailable: '尚未实现，无法选择',
+    forwardingBungeeHint:
+      '兼容性最广，但要求后端 online-mode=false，后端将不再校验正版。larxy 无法得知正版 UUID（它不终止加密），因此转发的是按玩家名派生的离线 UUID——与后端自己算出的那个相同，所以透传真正换来的是真实客户端 IP。',
     forwardingHintProxyV2:
       '请在 config/paper-global.yml 中设置 proxies.proxy-protocol: true。开启后直连该后端会失败（客户端不发 PROXY 头，服务端解码报错直接断连），请用防火墙只放行代理的 IP，否则任何人都能伪造源 IP。',
     forwardingHintBungee:

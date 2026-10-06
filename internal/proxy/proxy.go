@@ -33,6 +33,14 @@ var (
 	ErrNoBackend = errors.New("proxy: route has no enabled instance")
 	// ErrLegacyPing means a pre-1.7 client performed a server list ping.
 	ErrLegacyPing = errors.New("proxy: legacy server list ping")
+	// ErrMaintenance marks a connection refused because the chosen instance is in
+	// maintenance. It is a configured state, so it is logged as such rather than
+	// as a failure.
+	ErrMaintenance = errors.New("proxy: instance is in maintenance")
+
+	// refusalDrainTimeout bounds how long a refused login is given to close its own
+	// side after being told why. It only has to outlast a client reading one packet.
+	refusalDrainTimeout = time.Second
 )
 
 // Listener is one TCP socket that accepts player connections.
@@ -80,8 +88,27 @@ type Options struct {
 	// announcing itself to port scanners.
 	AnswerUnmatchedStatus bool
 
+	// BackendStatus returns a backend's last reported status, from the health
+	// probe. It is what lets larxy answer a server list ping itself — for an
+	// instance in maintenance, or one with a MOTD override — while still showing
+	// the player the version and population they would actually find. Absent or
+	// not ok means unknown, and the response falls back to larxy's own values.
+	BackendStatus func(instance string) (BackendStatus, bool)
+
 	// OnSession, when set, receives one record per finished connection.
 	OnSession func(Session)
+}
+
+// BackendStatus is a backend's own last reported status.
+//
+// It is up to one probe interval stale. That is a far better answer than a
+// fabricated zero: the entry in the client's server list then shows a version
+// they can join and a population that is roughly right.
+type BackendStatus struct {
+	VersionName string
+	Protocol    int32
+	Online      int
+	Max         int
 }
 
 // Session is one finished player connection as the proxy saw it.
@@ -387,7 +414,8 @@ func (s *Server) handle(ctx context.Context, conn net.Conn, ln Listener) {
 		// player, so it gets a readable answer. A bare IP is what a scanner sends,
 		// so it gets silence.
 		if hs.WantsStatus() && s.opts.AnswerUnmatchedStatus && !router.IsIPLiteral(sess.Host) {
-			s.serveOwnStatus(conn, fr, hs, s.opts.UnmatchedMOTD)
+			// No route matched, so there is no instance whose status could be shown.
+			s.serveOwnStatus(conn, fr, hs, s.opts.UnmatchedMOTD, nil)
 		}
 		return
 	}
@@ -401,13 +429,63 @@ func (s *Server) handle(ctx context.Context, conn net.Conn, ln Listener) {
 		sess.Err = ErrNoBackend
 		s.opts.Logger.Warn("route has no enabled instance", "route", route.Name)
 		if hs.WantsStatus() {
-			s.serveOwnStatus(conn, fr, hs, s.opts.BackendDownMOTD)
+			// No instance was chosen, so there is no backend status to report.
+			s.serveOwnStatus(conn, fr, hs, s.opts.BackendDownMOTD, nil)
 		}
 		return
 	}
 	sess.Instance = instance.Name
 	sess.Backend = instance.Address
 	tracked.SetRoute(route.Name, instance.Name, instance.Address)
+
+	// Maintenance is decided before the backend is touched, because the point of
+	// the mode is that the backend is not taking players: the entry stays in the
+	// server list with the maintenance message, and a login is refused with it.
+	//
+	// enabled and maintenance are deliberately different switches. enabled takes an
+	// instance out of rotation; maintenance leaves it in rotation and refuses, so a
+	// single-instance route stays visible while it is being worked on.
+	if instance.Maintenance {
+		sess.Err = ErrMaintenance
+		s.opts.Logger.Info("connection refused: instance in maintenance",
+			"route", route.Name, "instance", instance.Name, "client_ip", sess.ClientAddr)
+		switch {
+		case hs.WantsStatus():
+			s.serveOwnStatus(conn, fr, hs, instance.MaintenanceMOTD, s.backendStatus(instance.Name))
+		case hs.WantsLogin():
+			s.refuseLogin(conn, hs, instance.MaintenanceMOTD)
+		}
+		return
+	}
+
+	// A MOTD override is served the same way, so the configured text appears
+	// together with the backend's real version and population. Logins are
+	// untouched: only what the server list shows changes.
+	if instance.MOTDOverride != "" && hs.WantsStatus() {
+		s.serveOwnStatus(conn, fr, hs, instance.MOTDOverride, s.backendStatus(instance.Name))
+		return
+	}
+
+	// bungee_legacy cannot dial yet. Its forwarding fields carry a UUID derived
+	// from the player name, and the name only arrives in the login start, which
+	// comes after the handshake — so for this one mode the login start is read
+	// first, and forwarded once the backend is up.
+	//
+	// Only for a login. A status ping needs no forwarding fields and is forwarded
+	// with its handshake untouched, which is also what BungeeCord does.
+	var (
+		bungeeLoginStart []byte
+		bungeeForwarded  bool
+	)
+	if instance.Forwarding == router.ForwardBungeeLegacy && hs.WantsLogin() {
+		raw, readErr := s.readLoginStart(conn, fr, &sess, tracked)
+		if readErr != nil {
+			sess.Err = readErr
+			return
+		}
+		bungeeLoginStart = raw
+		bungeeForwarded = true
+	}
 
 	dialCtx, cancel := context.WithTimeout(ctx, s.opts.BackendDialTimeout)
 	defer cancel()
@@ -419,7 +497,7 @@ func (s *Server) handle(ctx context.Context, conn net.Conn, ln Listener) {
 		s.opts.Logger.Warn("instance unreachable",
 			"route", route.Name, "instance", instance.Name, "address", instance.Address, "error", err)
 		if hs.WantsStatus() {
-			s.serveOwnStatus(conn, fr, hs, s.opts.BackendDownMOTD)
+			s.serveOwnStatus(conn, fr, hs, s.opts.BackendDownMOTD, s.backendStatus(instance.Name))
 		}
 		return
 	}
@@ -441,12 +519,34 @@ func (s *Server) handle(ctx context.Context, conn net.Conn, ln Listener) {
 		}
 	}
 
-	// The handshake is forwarded exactly as it arrived. Re-encoding it would drop
-	// anything larxy does not model — Forge's "\0FML3\0" token, for example —
-	// turning a working modded client into a mysterious failure.
-	if _, err := writeAll(tracked.UpWriter(upstream), handshakeFrame.Raw); err != nil {
+	// The handshake is forwarded exactly as it arrived, except when the instance
+	// asks for BungeeCord-style forwarding, which by definition puts the client
+	// address and the player's identity into the handshake's address field.
+	//
+	// Re-encoding drops anything larxy does not model — Forge's "\0FML3\0" token,
+	// for example — so it is done only where forwarding requires it.
+	//
+	// The UUID is the offline-mode one: larxy never terminates encryption, so it
+	// cannot know the account's real UUID. The backend this mode requires runs
+	// online-mode=false and would derive the same offline UUID for itself, so
+	// identity is unchanged by forwarding it; what forwarding gains is the
+	// client address.
+	handshakeOut := handshakeFrame.Raw
+	if bungeeForwarded {
+		handshakeOut = mcproto.EncodeBungeeHandshake(
+			hs.ProtocolVersion, hs.ServerAddress, hs.ServerPort, hs.NextState,
+			sess.ClientAddr, mcproto.OfflineUUID(sess.PlayerName), "[]")
+	}
+	if _, err := writeAll(tracked.UpWriter(upstream), handshakeOut); err != nil {
 		sess.Err = fmt.Errorf("forward handshake: %w", err)
 		return
+	}
+
+	if bungeeForwarded {
+		if _, err := writeAll(tracked.UpWriter(upstream), bungeeLoginStart); err != nil {
+			sess.Err = fmt.Errorf("forward login start: %w", err)
+			return
+		}
 	}
 
 	if err := conn.SetReadDeadline(time.Time{}); err != nil {
@@ -468,7 +568,7 @@ func (s *Server) handle(ctx context.Context, conn net.Conn, ln Listener) {
 		halfCloseWrite(conn)
 	}()
 
-	sess.BytesUp = s.pumpClient(upstream, conn, fr, hs, &sess, tracked)
+	sess.BytesUp = s.pumpClient(upstream, conn, fr, hs, &sess, tracked, bungeeForwarded)
 	halfCloseWrite(upstream)
 
 	wg.Wait()
@@ -482,10 +582,10 @@ func (s *Server) handle(ctx context.Context, conn net.Conn, ln Listener) {
 // plain copy — nothing is dropped and nothing is sent twice, because the copy
 // resumes from the buffered reader that owns those bytes rather than from the
 // socket.
-func (s *Server) pumpClient(backend net.Conn, client net.Conn, fr *mcproto.FrameReader, hs mcproto.Handshake, sess *Session, tracked *Tracked) int64 {
+func (s *Server) pumpClient(backend net.Conn, client net.Conn, fr *mcproto.FrameReader, hs mcproto.Handshake, sess *Session, tracked *Tracked, loginAlreadyForwarded bool) int64 {
 	var written int64
 
-	if hs.WantsLogin() {
+	if hs.WantsLogin() && !loginAlreadyForwarded {
 		if err := client.SetReadDeadline(time.Now().Add(s.opts.LoginStartTimeout)); err != nil {
 			sess.Err = fmt.Errorf("set login-start deadline: %w", err)
 			return written
@@ -523,6 +623,13 @@ func (s *Server) pumpClient(backend net.Conn, client net.Conn, fr *mcproto.Frame
 			sess.Err = fmt.Errorf("clear login-start deadline: %w", err)
 			return written
 		}
+	} else if loginAlreadyForwarded {
+		// The login start was read earlier, but its deadline is still set on the
+		// connection and would kill the play session.
+		if err := client.SetReadDeadline(time.Time{}); err != nil {
+			sess.Err = fmt.Errorf("clear login-start deadline: %w", err)
+			return written
+		}
 	}
 
 	n, err := io.Copy(tracked.UpWriter(backend), fr.Buffered())
@@ -533,6 +640,84 @@ func (s *Server) pumpClient(backend net.Conn, client net.Conn, fr *mcproto.Frame
 	return written
 }
 
+// backendStatus returns the backend's last known status, or nil if none is known.
+func (s *Server) backendStatus(instance string) *BackendStatus {
+	if s.opts.BackendStatus == nil {
+		return nil
+	}
+	status, ok := s.opts.BackendStatus(instance)
+	if !ok {
+		return nil
+	}
+	return &status
+}
+
+// refuseLogin tells a client why it is not being let in.
+//
+// The packet shape changed in 1.20.3, so the encoder picks the form from the
+// protocol number; sending the wrong one leaves the player with a generic
+// protocol error instead of the reason.
+func (s *Server) refuseLogin(conn net.Conn, hs mcproto.Handshake, reason string) {
+	if err := conn.SetWriteDeadline(time.Now().Add(s.opts.StatusExchangeTimeout)); err != nil {
+		return
+	}
+	defer conn.SetWriteDeadline(time.Time{})
+
+	if _, err := conn.Write(mcproto.EncodeLoginDisconnect(reason)); err != nil {
+		s.opts.Logger.Debug("could not send the refusal", "error", err)
+	}
+
+	// Then close the conversation down carefully, which matters more than it looks.
+	//
+	// The client's login start is still sitting unread in the receive buffer — this
+	// path never consumed it — and closing a socket with unread data in that buffer
+	// makes the stack send RST rather than FIN. The reset can reach the client
+	// before it has processed the refusal, so the player sees "connection reset"
+	// instead of the reason. Found by dumping the bytes: the packet was correct and
+	// the client still reported a reset.
+	//
+	// Half-closing sends the FIN the client expects, and reading until it closes its
+	// own side (or the drain window expires) leaves nothing for the reset to be
+	// triggered by.
+	halfCloseWrite(conn)
+	if err := conn.SetReadDeadline(time.Now().Add(refusalDrainTimeout)); err != nil {
+		return
+	}
+	buf := make([]byte, 512)
+	for {
+		if _, err := conn.Read(buf); err != nil {
+			return
+		}
+	}
+}
+
+// readLoginStart consumes the login start frame, records the player's name, and
+// returns the frame's bytes so the caller can forward them once the backend is
+// up.
+//
+// Unlike the tolerant path in pumpClient, a failure here is fatal to the caller:
+// the bytes it consumed cannot be replayed from the socket, and BungeeCord
+// forwarding cannot be built without the name. A client that does not send a
+// login start is not joining anyway.
+func (s *Server) readLoginStart(client net.Conn, fr *mcproto.FrameReader, sess *Session, tracked *Tracked) ([]byte, error) {
+	if err := client.SetReadDeadline(time.Now().Add(s.opts.LoginStartTimeout)); err != nil {
+		return nil, fmt.Errorf("set login-start deadline: %w", err)
+	}
+
+	frame, err := fr.ReadFrame()
+	if err != nil {
+		return nil, fmt.Errorf("read login start: %w", err)
+	}
+	name, err := mcproto.DecodeLoginStart(frame)
+	if err != nil {
+		return nil, fmt.Errorf("login start: %w", err)
+	}
+
+	sess.PlayerName = name
+	tracked.SetPlayer(name)
+	return frame.Raw, nil
+}
+
 // serveOwnStatus answers a server list ping entirely inside the proxy.
 //
 // The client's frames are read from the same FrameReader that consumed the
@@ -540,7 +725,7 @@ func (s *Server) pumpClient(backend net.Conn, client net.Conn, fr *mcproto.Frame
 // handshake is still seen. Creating a fresh reader over the socket here — the
 // mistake that made mc-router's fallback wait for a timeout and then never send
 // its pong — would lose exactly those bytes.
-func (s *Server) serveOwnStatus(conn net.Conn, fr *mcproto.FrameReader, hs mcproto.Handshake, motd string) {
+func (s *Server) serveOwnStatus(conn net.Conn, fr *mcproto.FrameReader, hs mcproto.Handshake, description string, backend *BackendStatus) {
 	if err := conn.SetReadDeadline(time.Now().Add(s.opts.StatusExchangeTimeout)); err != nil {
 		return
 	}
@@ -558,7 +743,7 @@ func (s *Server) serveOwnStatus(conn net.Conn, fr *mcproto.FrameReader, hs mcpro
 			if responded {
 				continue
 			}
-			if !s.writeStatus(conn, hs, motd) {
+			if !s.writeStatus(conn, hs, description, backend) {
 				return
 			}
 			responded = true
@@ -570,7 +755,7 @@ func (s *Server) serveOwnStatus(conn net.Conn, fr *mcproto.FrameReader, hs mcpro
 			}
 			// A client may skip the status request entirely and ping first.
 			if !responded {
-				if !s.writeStatus(conn, hs, motd) {
+				if !s.writeStatus(conn, hs, description, backend) {
 					return
 				}
 				responded = true
@@ -592,13 +777,28 @@ func (s *Server) serveOwnStatus(conn net.Conn, fr *mcproto.FrameReader, hs mcpro
 	}
 }
 
-func (s *Server) writeStatus(conn net.Conn, hs mcproto.Handshake, motd string) bool {
+func (s *Server) writeStatus(conn net.Conn, hs mcproto.Handshake, description string, backend *BackendStatus) bool {
+	version := mcproto.StatusVersion{Name: s.opts.StatusVersionName, Protocol: hs.ProtocolVersion}
+	var players *mcproto.StatusPlayers
+	if backend != nil {
+		if backend.VersionName != "" {
+			version.Name = backend.VersionName
+		}
+		if backend.Protocol != 0 {
+			version.Protocol = backend.Protocol
+		}
+		players = &mcproto.StatusPlayers{Online: backend.Online, Max: backend.Max}
+	} else {
+		// The client's own protocol number is echoed back when the backend's is
+		// unknown. Replying with a fixed value makes the client mark the entry as
+		// version-incompatible and hide the message entirely.
+		version.Protocol = hs.ProtocolVersion
+	}
+
 	out, err := mcproto.EncodeStatusResponse(mcproto.StatusResponse{
-		// The client's own protocol number is echoed back. Replying with a fixed
-		// value makes the client mark the entry as version-incompatible and hide
-		// the message entirely.
-		Version:     mcproto.StatusVersion{Name: s.opts.StatusVersionName, Protocol: hs.ProtocolVersion},
-		Description: mcproto.TextDescription(motd),
+		Version:     version,
+		Players:     players,
+		Description: mcproto.TextDescription(description),
 	})
 	if err != nil {
 		s.opts.Logger.Error("encode status response failed", "error", err)
@@ -636,6 +836,9 @@ func (s *Server) logSession(sess Session) {
 	case errors.Is(sess.Err, ErrNoRoute):
 		// Already logged with full detail where it was detected.
 		s.opts.Logger.Debug("session closed without a route", attrs...)
+	case errors.Is(sess.Err, ErrMaintenance):
+		// A configured state, already logged where it was decided.
+		s.opts.Logger.Debug("session refused for maintenance", attrs...)
 	default:
 		attrs = append(attrs, "error", sess.Err)
 		s.opts.Logger.Warn("session ended with an error", attrs...)

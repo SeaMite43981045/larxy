@@ -26,11 +26,14 @@ const (
 // Packet ids for the states larxy parses. Ids are only unique within a state,
 // which is why nothing here is used without also knowing the state.
 const (
-	PacketIDHandshake      int32 = 0x00 // handshaking
-	PacketIDStatusRequest  int32 = 0x00 // status, clientbound
-	PacketIDStatusResponse int32 = 0x00 // status, serverbound
-	PacketIDPing           int32 = 0x01 // status; the pong reply shares the id
-	PacketIDLoginStart     int32 = 0x00 // login, clientbound
+	PacketIDHandshake      int32 = 0x00 // handshaking, client -> server
+	PacketIDStatusRequest  int32 = 0x00 // status, client -> server
+	PacketIDStatusResponse int32 = 0x00 // status, server -> client
+	PacketIDPing           int32 = 0x01 // status, client -> server; the pong shares the id
+	PacketIDLoginStart     int32 = 0x00 // login, client -> server
+	// PacketIDLoginDisconnect shares the id with login start, and is told apart by
+	// direction: this one is server -> client.
+	PacketIDLoginDisconnect int32 = 0x00 // login, server -> client
 )
 
 // Handshake is the first packet of every modern connection.

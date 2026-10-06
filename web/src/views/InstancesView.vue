@@ -39,13 +39,6 @@ const STORAGE_KEY = 'larxy.selectedInstance'
 
 const FORWARDING_MODES = ['none', 'proxy_v2', 'bungee_legacy'] as const
 
-// bungee_legacy is not implemented, and the server refuses to store it. Offering
-// it as a live option would contradict that and, because the hint tells the
-// operator to reconfigure the backend, could leave a backend refusing every
-// connection. It stays visible so the reason is readable, but it cannot be
-// selected.
-const UNAVAILABLE_MODES = new Set<string>(['bungee_legacy'])
-
 const instances = ref<InstanceView[]>([])
 const players = ref<LiveSession[]>([])
 const search = ref('')
@@ -451,19 +444,12 @@ function forwardingNote(mode: string): string {
               v-for="mode in FORWARDING_MODES"
               :key="mode"
               :class="{ on: draft.forwarding === mode }"
-              @click="canWrite && !UNAVAILABLE_MODES.has(mode) && (draft.forwarding = mode)"
+              @click="canWrite && (draft.forwarding = mode)"
             >
-              <n-radio
-                :checked="draft.forwarding === mode"
-                :disabled="!canWrite || UNAVAILABLE_MODES.has(mode)"
-                :value="mode"
-              />
+              <n-radio :checked="draft.forwarding === mode" :disabled="!canWrite" :value="mode" />
               <span class="txt">
                 {{ forwardingLabel(mode) }}
                 <span class="faint">{{ forwardingNote(mode) }}</span>
-                <span v-if="UNAVAILABLE_MODES.has(mode)" class="unavailable">
-                  {{ t('instances.forwardingUnavailable') }}
-                </span>
               </span>
             </label>
           </div>
@@ -784,17 +770,6 @@ function forwardingNote(mode: string): string {
   background: var(--accent-soft);
 }
 
-/* A mode that exists in the model but is not implemented. Shown so the reason is
-   legible rather than the option appearing to have been forgotten. */
-.radios label:has(.unavailable) {
-  opacity: 0.55;
-  cursor: not-allowed;
-}
-
-.unavailable {
-  font-size: 11px;
-  color: var(--warn);
-}
 
 .radios .txt {
   display: flex;

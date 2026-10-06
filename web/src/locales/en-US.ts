@@ -94,9 +94,8 @@ const enUS: typeof zhCN = {
     forwardingProxyV2Hint:
       'Recommended. Native on Paper, but Fabric and Forge need a mod',
     forwardingBungee: 'BungeeCord legacy injection',
-    forwardingUnavailable: 'Not implemented yet, cannot be selected',
     forwardingBungeeHint:
-      'Widest compatibility, but the backend must run online-mode=false and stops verifying accounts',
+      'Widest compatibility, but the backend must run online-mode=false and stops verifying accounts. larxy cannot know the real account UUID, because it never terminates encryption, so it forwards the offline UUID derived from the player name — the same one the backend would compute for itself, so what forwarding actually gains is the real client IP.',
     forwardingHintProxyV2:
       'Set proxies.proxy-protocol: true in config/paper-global.yml. Once enabled, direct connections to this backend fail — the client sends no PROXY header and the decoder drops the connection — so firewall the port to the proxy address only, or anyone can forge a source IP.',
     forwardingHintBungee:

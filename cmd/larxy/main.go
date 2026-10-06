@@ -137,6 +137,20 @@ func run() error {
 		return fmt.Errorf("load configuration: %w", err)
 	}
 
+	// The health checker probes every instance on an interval and reads the routing
+	// table through a function, so a configuration change is picked up without
+	// restarting it.
+	//
+	// It is created before the data plane because the data plane reads its results:
+	// a server list ping answered by larxy — for an instance in maintenance, or one
+	// with a MOTD override — shows the version and population the probe last saw,
+	// rather than inventing them.
+	checker := health.New(health.Options{
+		Instances: func() []*router.Instance { return configService.Table().Instances() },
+		Logger:    logger,
+	})
+	go checker.Run(ctx)
+
 	listeners := make([]proxy.Listener, 0, len(cfg.Proxy.Listeners))
 	for _, l := range cfg.Proxy.Listeners {
 		listeners = append(listeners, proxy.Listener{Bind: l.Bind, DefaultRoute: l.DefaultRoute})
@@ -154,6 +168,21 @@ func run() error {
 		UnmatchedMOTD:         cfg.Proxy.UnmatchedMOTD,
 		BackendDownMOTD:       cfg.Proxy.BackendDownMOTD,
 		AnswerUnmatchedStatus: cfg.Proxy.AnswerUnmatchedStatus,
+		BackendStatus: func(name string) (proxy.BackendStatus, bool) {
+			result, ok := checker.Result(name)
+			// An instance that has never been probed, or that is currently
+			// unreachable, has nothing worth reporting: a stale version would be
+			// worse than larxy's own.
+			if !ok || !result.Known() || !result.Healthy {
+				return proxy.BackendStatus{}, false
+			}
+			return proxy.BackendStatus{
+				VersionName: result.Version,
+				Protocol:    result.Protocol,
+				Online:      result.Players,
+				Max:         result.MaxPlayers,
+			}, true
+		},
 	}, listeners)
 	if err != nil {
 		return err
@@ -165,16 +194,6 @@ func run() error {
 	for _, l := range listeners {
 		boundAddrs = append(boundAddrs, l.Bind)
 	}
-
-	// The health checker probes every instance on an interval. It reads the
-	// routing table through a function, so a configuration change is picked up
-	// without restarting it. It is created before the API server because the
-	// server exposes its results.
-	checker := health.New(health.Options{
-		Instances: func() []*router.Instance { return configService.Table().Instances() },
-		Logger:    logger,
-	})
-	go checker.Run(ctx)
 
 	// Account and role administration. The invariants it enforces — no change
 	// may leave the panel without an administrator, and nobody may grant
