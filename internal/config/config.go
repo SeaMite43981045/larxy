@@ -30,6 +30,7 @@ type Config struct {
 	Panel    Panel    `json:"panel"`
 	Database Database `json:"database"`
 	Log      Log      `json:"log"`
+	Metrics  Metrics  `json:"metrics"`
 	Proxy    Proxy    `json:"proxy"`
 }
 
@@ -69,6 +70,54 @@ type Log struct {
 	// nothing is worse than no log at all, because the panel still shows the table
 	// and it always looks empty.
 	SessionRetentionDays int `json:"session_retention_days"`
+}
+
+// Metrics configures the sampled history.
+type Metrics struct {
+	// IntervalSeconds is how often a sample is written. Samples are aligned to this
+	// grid so that rows line up and an hourly roll-up buckets them exactly.
+	IntervalSeconds int `json:"interval_seconds"`
+
+	// RetentionDays is how long raw samples are kept before being folded into
+	// hourly buckets. Zero uses the default rather than keeping nothing.
+	RetentionDays int `json:"retention_days"`
+
+	// HourlyRetentionDays is how long those buckets are kept.
+	HourlyRetentionDays int `json:"hourly_retention_days"`
+}
+
+// Defaults for the sampled history.
+const (
+	DefaultMetricIntervalSeconds = 10
+	DefaultMetricRetentionDays   = 7
+	DefaultMetricHourlyDays      = 30
+)
+
+// MetricInterval resolves the sampling interval.
+func (c *Config) MetricInterval() time.Duration {
+	seconds := c.Metrics.IntervalSeconds
+	if seconds <= 0 {
+		seconds = DefaultMetricIntervalSeconds
+	}
+	return time.Duration(seconds) * time.Second
+}
+
+// MetricRetention resolves how long raw samples are kept.
+func (c *Config) MetricRetention() time.Duration {
+	days := c.Metrics.RetentionDays
+	if days <= 0 {
+		days = DefaultMetricRetentionDays
+	}
+	return time.Duration(days) * 24 * time.Hour
+}
+
+// MetricHourlyRetention resolves how long the hourly buckets are kept.
+func (c *Config) MetricHourlyRetention() time.Duration {
+	days := c.Metrics.HourlyRetentionDays
+	if days <= 0 {
+		days = DefaultMetricHourlyDays
+	}
+	return time.Duration(days) * 24 * time.Hour
 }
 
 // SessionRetention resolves the retention, applying the default.

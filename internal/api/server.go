@@ -175,6 +175,11 @@ func (s *Server) routes() {
 	// and player names across every route rather than only what is live now.
 	s.mux.HandleFunc("GET /api/logs",
 		s.requireAuth(s.requirePermission(rbac.LogsView, s.handleLogs)))
+	// Sampled history for the dashboard charts, under the dashboard's own
+	// permission: it is the same information, an hour older, and anyone allowed to
+	// see the dashboard is allowed to see what it looked like before.
+	s.mux.HandleFunc("GET /api/metrics",
+		s.requireAuth(s.requirePermission(rbac.DashboardView, s.handleMetrics)))
 
 	// Configuration writes. Being non-GET, they are already covered by the
 	// cross-origin protection middleware; the session check runs first so an

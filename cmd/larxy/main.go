@@ -25,6 +25,7 @@ import (
 	"github.com/SeaMite43981045/larxy/internal/config"
 	"github.com/SeaMite43981045/larxy/internal/configsvc"
 	"github.com/SeaMite43981045/larxy/internal/health"
+	"github.com/SeaMite43981045/larxy/internal/metrics"
 	"github.com/SeaMite43981045/larxy/internal/proxy"
 	"github.com/SeaMite43981045/larxy/internal/router"
 	"github.com/SeaMite43981045/larxy/internal/store"
@@ -159,6 +160,11 @@ func run() error {
 
 	// The connection policy. Built before the data plane so that a configuration it
 	// cannot honour stops the process rather than being discovered per connection.
+	// The metric collector accumulates between samples. It is filled from the same
+	// finished-session hook as the log, plus a periodic snapshot of what is still
+	// connected.
+	collector := metrics.New()
+
 	accessPolicy, err := access.New(access.Options{
 		Allow:               cfg.Proxy.Access.Allow,
 		Deny:                cfg.Proxy.Access.Deny,
@@ -195,9 +201,31 @@ func run() error {
 		// one and leaves the decision of what is worth keeping to ShouldLog, which is
 		// where the knowledge of the outcomes lives.
 		OnSession: func(sess proxy.Session) {
+			// The metrics side of the event comes first, and unconditionally. A status
+			// ping is counted as a ping rather than a connection, which the collector
+			// decides from the intent.
+			//
+			// It must not sit behind ShouldLog below: that answers whether the log wants
+			// a row, and it says no to a successful ping — which is exactly the event the
+			// pings counter exists to count.
+			collector.Observe(metrics.Finished{
+				ID:        sess.ID,
+				Route:     sess.Route,
+				Instance:  sess.Instance,
+				Result:    sess.Result(),
+				Intent:    sess.NextState,
+				HasPlayer: sess.PlayerName != "",
+				BytesUp:   sess.BytesUp,
+				BytesDown: sess.BytesDown,
+			})
+
+			// The log is more selective than the metrics: a successful server list ping is
+			// the highest-volume, least informative event there is, so it is dropped here
+			// and counted above instead.
 			if !sess.ShouldLog() {
 				return
 			}
+
 			// The write must not be cancelled just because the process is stopping, or
 			// shutdown would lose whatever ended last.
 			writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
@@ -298,6 +326,8 @@ func run() error {
 	}
 
 	go pruneSessions(ctx, st, logger, cfg.SessionRetention())
+	go sampleMetrics(ctx, st, dataPlane, collector, cfg.MetricInterval(), logger)
+	go maintainMetricHistory(ctx, st, cfg.MetricRetention(), cfg.MetricHourlyRetention(), logger)
 
 	serveErr := make(chan error, 1)
 	go func() { serveErr <- httpSrv.ListenAndServe() }()
@@ -429,6 +459,131 @@ func generatePassword() (string, error) {
 
 // pruneSessions periodically removes expired login sessions. It shares the
 // process context, so it stops on shutdown.
+// sampleMetrics writes one row per route and instance per interval.
+//
+// The order inside the tick matters: the live snapshot is folded in first so that
+// the bytes used since the last tick belong to the interval that is about to be
+// written, and Flush then closes it.
+func sampleMetrics(
+	ctx context.Context,
+	st *store.Store,
+	server *proxy.Server,
+	collector *metrics.Collector,
+	interval time.Duration,
+	logger *slog.Logger,
+) {
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+
+	for {
+		select {
+		case <-ctx.Done():
+			// One last sample, so the final interval before a shutdown is not lost.
+			writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			flushMetrics(writeCtx, st, server, collector, interval, logger)
+			cancel()
+			return
+		case now := <-ticker.C:
+			writeCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+			flushMetrics(writeCtx, st, server, collector, interval, logger)
+			cancel()
+			_ = now
+		}
+	}
+}
+
+func flushMetrics(
+	ctx context.Context,
+	st *store.Store,
+	server *proxy.Server,
+	collector *metrics.Collector,
+	interval time.Duration,
+	logger *slog.Logger,
+) {
+	live := server.Sessions()
+	lives := make([]metrics.Live, 0, len(live))
+	for _, conn := range live {
+		lives = append(lives, metrics.Live{
+			ID:        conn.ID,
+			Route:     conn.Route,
+			Instance:  conn.Instance,
+			HasPlayer: conn.PlayerName != "",
+			BytesUp:   conn.BytesUp,
+			BytesDown: conn.BytesDown,
+		})
+	}
+	collector.ObserveLive(lives)
+
+	// Aligned to the interval so rows land on a grid and an hourly roll-up buckets
+	// them exactly rather than splitting a bucket at an arbitrary second.
+	at := time.Now().Truncate(interval)
+	samples := collector.Flush(at)
+	if len(samples) == 0 {
+		return
+	}
+
+	rows := make([]store.MetricSample, 0, len(samples))
+	for _, sample := range samples {
+		rows = append(rows, store.MetricSample{
+			At:          sample.At,
+			Route:       sample.Key.Route,
+			Instance:    sample.Key.Instance,
+			Connections: sample.Connections,
+			Online:      sample.Online,
+			Players:     sample.Players,
+			BytesUp:     sample.BytesUp,
+			BytesDown:   sample.BytesDown,
+			Pings:       sample.Pings,
+			Errors:      sample.Errors,
+		})
+	}
+	if err := store.WriteMetricSamples(ctx, st, rows); err != nil {
+		// A lost sample is a gap in a chart, not a reason to stop sampling.
+		logger.Warn("could not write metric samples", "error", err, "rows", len(rows))
+	}
+}
+
+// maintainMetricHistory folds raw samples into hourly buckets and prunes both
+// tables.
+//
+// Hourly, because that is the granularity of what it produces: running it more
+// often would only re-examine hours that cannot have aged out yet.
+func maintainMetricHistory(
+	ctx context.Context,
+	st *store.Store,
+	rawRetention time.Duration,
+	hourlyRetention time.Duration,
+	logger *slog.Logger,
+) {
+	ticker := time.NewTicker(time.Hour)
+	defer ticker.Stop()
+
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			rawCutoff := time.Now().Add(-rawRetention)
+			folded, err := store.RollupMetricSamples(ctx, st, rawCutoff)
+			if err != nil {
+				logger.Warn("folding metric samples failed", "error", err)
+			} else if folded > 0 {
+				logger.Debug("folded metric samples into hourly buckets", "count", folded)
+			}
+
+			raw, hourly, err := store.DeleteMetricSamplesBefore(ctx, st,
+				rawCutoff, time.Now().Add(-hourlyRetention))
+			if err != nil {
+				logger.Warn("pruning metric samples failed", "error", err)
+				continue
+			}
+			if raw > 0 || hourly > 0 {
+				logger.Debug("pruned metric samples", "raw", raw, "hourly", hourly)
+			}
+		}
+	}
+}
+
 func pruneSessions(ctx context.Context, st *store.Store, logger *slog.Logger, retention time.Duration) {
 	ticker := time.NewTicker(time.Hour)
 	defer ticker.Stop()

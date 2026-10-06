@@ -73,6 +73,9 @@ type Tracked struct {
 	st  *connState
 }
 
+// ID is the connection's identity, which is stable for its lifetime.
+func (t *Tracked) ID() string { return t.st.id }
+
 // Track registers a connection. Release must be called when it ends.
 func (r *Registry) Track(clientAddr, host, rawHost string, protocol, intent int32) *Tracked {
 	r.mu.Lock()

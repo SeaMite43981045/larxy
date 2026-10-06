@@ -173,6 +173,10 @@ func (sess Session) ShouldLog() bool {
 // notifications and the eventual database writer all consume this, which keeps
 // connection handling free of any knowledge about where the data goes.
 type Session struct {
+	// ID is the connection's identity in the live registry. The metric collector
+	// uses it to follow one connection's byte totals from interval to interval, so
+	// that its final report adds only what has not already been counted.
+	ID         string
 	ClientAddr string
 	// Host is the normalised lookup key; RawHost is exactly what the handshake
 	// carried, which is what a confused operator needs to see.
@@ -504,6 +508,7 @@ func (s *Server) handle(ctx context.Context, conn net.Conn, ln Listener) {
 	sess.NextState = hs.NextState
 
 	tracked = s.registry.Track(sess.ClientAddr, sess.Host, sess.RawHost, hs.ProtocolVersion, hs.NextState)
+	sess.ID = tracked.ID()
 
 	// One snapshot per connection: the table is read once so that matching and
 	// selection cannot disagree, even if a change lands mid-handshake.
