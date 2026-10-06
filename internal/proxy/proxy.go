@@ -425,6 +425,22 @@ func (s *Server) handle(ctx context.Context, conn net.Conn, ln Listener) {
 	}
 	defer upstream.Close()
 
+	// PROXY protocol v2, when the instance asks for it, goes before everything
+	// else on the connection. The backend reads it before any Minecraft framing,
+	// and with proxy-protocol enabled it drops a connection that omits it — which
+	// is why this cannot be sent later or made conditional on the intent.
+	if instance.Forwarding == router.ForwardProxyV2 {
+		header, err := mcproto.EncodeProxyV2Header(conn.RemoteAddr(), conn.LocalAddr())
+		if err != nil {
+			sess.Err = fmt.Errorf("build PROXY protocol header: %w", err)
+			return
+		}
+		if _, err := writeAll(tracked.UpWriter(upstream), header); err != nil {
+			sess.Err = fmt.Errorf("send PROXY protocol header: %w", err)
+			return
+		}
+	}
+
 	// The handshake is forwarded exactly as it arrived. Re-encoding it would drop
 	// anything larxy does not model — Forge's "\0FML3\0" token, for example —
 	// turning a working modded client into a mysterious failure.

@@ -250,26 +250,40 @@ function canGrant(permission: string): boolean {
       <div>{{ t('users.lastAdminHint') }}</div>
     </n-alert>
 
-    <div class="toolbar">
-      <n-tabs v-model:value="tab" type="line" size="small">
-        <n-tab-pane name="accounts" :tab="t('users.accounts')" />
-        <n-tab-pane name="roles" :tab="t('users.roles')" />
-      </n-tabs>
-      <n-space :size="8">
-        <n-button size="small" :loading="loading" @click="load">
-          <template #icon><RefreshCw :size="14" :stroke-width="2" /></template>
-          {{ t('common.refresh') }}
-        </n-button>
-        <n-button v-if="canWrite && tab === 'accounts'" size="small" type="primary" @click="openAccountDialog">
-          <template #icon><Plus :size="14" :stroke-width="2" /></template>
-          {{ t('users.newAccount') }}
-        </n-button>
-        <n-button v-if="canWrite && tab === 'roles'" size="small" type="primary" @click="openRoleDialog">
-          <template #icon><Plus :size="14" :stroke-width="2" /></template>
-          {{ t('users.newRole') }}
-        </n-button>
-      </n-space>
-    </div>
+    <!-- The actions sit in the tab bar's suffix slot rather than in a flex row
+         beside the tabs. The tab root takes the full width, which squeezed the
+         buttons into a wrapping column of their own, and n-space wraps by
+         default — so the two buttons ended up stacked on separate lines. -->
+    <n-tabs v-model:value="tab" type="line" size="small">
+      <template #suffix>
+        <n-space :size="8" :wrap="false">
+          <n-button size="small" :loading="loading" @click="load">
+            <template #icon><RefreshCw :size="14" :stroke-width="2" /></template>
+            {{ t('common.refresh') }}
+          </n-button>
+          <n-button
+            v-if="canWrite && tab === 'accounts'"
+            size="small"
+            type="primary"
+            @click="openAccountDialog"
+          >
+            <template #icon><Plus :size="14" :stroke-width="2" /></template>
+            {{ t('users.newAccount') }}
+          </n-button>
+          <n-button
+            v-if="canWrite && tab === 'roles'"
+            size="small"
+            type="primary"
+            @click="openRoleDialog"
+          >
+            <template #icon><Plus :size="14" :stroke-width="2" /></template>
+            {{ t('users.newRole') }}
+          </n-button>
+        </n-space>
+      </template>
+      <n-tab-pane name="accounts" :tab="t('users.accounts')" />
+      <n-tab-pane name="roles" :tab="t('users.roles')" />
+    </n-tabs>
 
     <div v-if="tab === 'accounts'" class="card">
       <table class="grid">
@@ -415,7 +429,7 @@ function canGrant(permission: string): boolean {
 
     <!-- new account -->
     <n-modal v-model:show="accountDialog">
-      <div class="dialog card">
+      <div class="dialog">
         <header><b>{{ t('users.newAccount') }}</b></header>
         <div class="body">
           <n-space vertical :size="12">
@@ -442,7 +456,7 @@ function canGrant(permission: string): boolean {
 
     <!-- reset password -->
     <n-modal v-model:show="passwordDialog">
-      <div class="dialog card">
+      <div class="dialog">
         <header>
           <b>{{ t('users.passwordFor', { name: passwordTarget?.username ?? '' }) }}</b>
         </header>
@@ -469,7 +483,7 @@ function canGrant(permission: string): boolean {
 
     <!-- new role -->
     <n-modal v-model:show="roleDialog">
-      <div class="dialog card">
+      <div class="dialog">
         <header><b>{{ t('users.newRole') }}</b></header>
         <div class="body">
           <n-space vertical :size="12">
@@ -515,13 +529,6 @@ function canGrant(permission: string): boolean {
 </template>
 
 <style scoped>
-.toolbar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  border-bottom: 1px solid var(--border);
-}
 
 .roles {
   display: flex;
@@ -569,9 +576,28 @@ function canGrant(permission: string): boolean {
   border-top: 1px solid var(--border);
 }
 
+/* Deliberately not .card: that class sets overflow:hidden, and a select inside
+   a modal mounts its menu into the modal's own DOM — naive-ui does that so the
+   menu scrolls with the dialog — so overflow:hidden clips the menu to one row. */
 .dialog {
   width: 460px;
   max-width: 92vw;
+  border: 1px solid var(--border);
+  border-radius: 2px;
+  background: var(--panel);
+}
+
+.dialog header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 11px 16px;
+  border-bottom: 1px solid var(--border);
+}
+
+.dialog .body {
+  padding: 14px 16px;
 }
 
 .dialog footer {

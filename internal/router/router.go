@@ -191,6 +191,18 @@ func NewTable(instances []Instance, routes []Route) (*Table, error) {
 			return nil, fmt.Errorf("router: instance %q has unknown forwarding mode %q",
 				inst.Name, inst.Forwarding)
 		}
+		// bungee_legacy is not implemented yet, and saying so is the point.
+		//
+		// The format carries a UUID derived from the player name, and the name only
+		// arrives with the login start that follows the handshake — so it needs the
+		// backend connection to be deferred, which is not done yet. Accepting the
+		// setting and ignoring it would repeat the silent no-op that proxy_v2 was,
+		// and worse: the panel tells the operator to configure the backend for it,
+		// which leaves the backend refusing every connection.
+		if inst.Forwarding == ForwardBungeeLegacy {
+			return nil, fmt.Errorf("router: instance %q requests bungee_legacy forwarding, "+
+				"which larxy does not implement yet; use proxy_v2 or none", inst.Name)
+		}
 
 		ptr := &inst
 		t.instances[ptr.Name] = ptr

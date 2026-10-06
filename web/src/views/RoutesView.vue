@@ -229,7 +229,7 @@ function canEdit(route: RouteView): boolean {
     </n-space>
 
     <n-modal v-model:show="dialogOpen">
-      <div class="dialog card">
+      <div class="dialog">
         <header>
           <b>{{ editing === null ? t('routes.newRoute') : t('routes.editRoute') }}</b>
         </header>
@@ -301,9 +301,28 @@ function canEdit(route: RouteView): boolean {
   color: var(--text-2);
 }
 
+/* Deliberately not .card: that class sets overflow:hidden, and a select inside
+   a modal mounts its menu into the modal's own DOM — naive-ui does that so the
+   menu scrolls with the dialog — so overflow:hidden clips the menu to one row. */
 .dialog {
   width: 480px;
   max-width: 92vw;
+  border: 1px solid var(--border);
+  border-radius: 2px;
+  background: var(--panel);
+}
+
+.dialog header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 11px 16px;
+  border-bottom: 1px solid var(--border);
+}
+
+.dialog .body {
+  padding: 14px 16px;
 }
 
 .dialog footer {

@@ -94,6 +94,7 @@ const enUS: typeof zhCN = {
     forwardingProxyV2Hint:
       'Recommended. Native on Paper, but Fabric and Forge need a mod',
     forwardingBungee: 'BungeeCord legacy injection',
+    forwardingUnavailable: 'Not implemented yet, cannot be selected',
     forwardingBungeeHint:
       'Widest compatibility, but the backend must run online-mode=false and stops verifying accounts',
     forwardingHintProxyV2:
