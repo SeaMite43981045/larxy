@@ -10,6 +10,84 @@ export interface LoginResponse {
   expires_at: string
 }
 
+/** Live figures attached to an instance or a route. */
+export interface Counters {
+  connections: number
+  players: number
+  bytes_up: number
+  bytes_down: number
+}
+
+/**
+ * An instance's last health probe.
+ *
+ * `known` is separate from `healthy` on purpose: before the first probe finishes
+ * there is no answer, and treating "unchecked" as "healthy" is how a dead backend
+ * looks fine.
+ */
+export interface HealthView {
+  known: boolean
+  healthy: boolean
+  latency_ms?: number
+  error?: string
+  checked_at?: string
+  backend_version?: string
+  backend_protocol?: number
+  backend_motd?: string
+  backend_players?: number
+  backend_max_players?: number
+}
+
+export interface InstanceView extends Counters {
+  name: string
+  address: string
+  enabled: boolean
+  weight: number
+  forwarding: string
+  maintenance: boolean
+  maintenance_motd: string
+  motd_override: string
+  routes: string[]
+  health: HealthView
+}
+
+export interface RouteView extends Counters {
+  name: string
+  hosts: string[]
+  wildcards: string[]
+  instances: string[]
+  lb: string
+  enabled_instances: number
+}
+
+/** One in-flight connection. */
+export interface LiveSession {
+  id: string
+  client_addr: string
+  host: string
+  raw_host: string
+  route: string
+  instance: string
+  backend: string
+  player_name: string
+  protocol: number
+  intent: number
+  started_at: string
+  duration_seconds: number
+  bytes_up: number
+  bytes_down: number
+}
+
+export interface Overview extends Counters {
+  version: string
+  uptime_seconds: number
+  listeners: string[]
+  instances: number
+  routes: number
+  instances_known: number
+  instances_healthy: number
+}
+
 export interface DataPlaneStatus {
   enabled: boolean
   listeners: string[]
@@ -31,9 +109,7 @@ export interface StatusResponse {
     client_ip: string
     behind_trusted_proxy: boolean
   }
-  database: {
-    path: string
-  }
+  database: { path: string }
   dashboard_built: boolean
   data_plane: DataPlaneStatus
 }
@@ -111,3 +187,25 @@ export const signOut = (): Promise<void> => request('/api/auth/logout', { method
 export const me = (): Promise<User> => request('/api/auth/me')
 
 export const fetchStatus = (): Promise<StatusResponse> => request('/api/status')
+
+export const fetchOverview = (): Promise<Overview> => request('/api/overview')
+
+export const fetchInstances = async (): Promise<InstanceView[]> => {
+  const res = await request<{ instances: InstanceView[] }>('/api/instances')
+  return res.instances ?? []
+}
+
+export const fetchInstance = (name: string) =>
+  request<{ instance: InstanceView; players: LiveSession[] }>(
+    `/api/instances/${encodeURIComponent(name)}`,
+  )
+
+export const fetchRoutes = async (): Promise<RouteView[]> => {
+  const res = await request<{ routes: RouteView[] }>('/api/routes')
+  return res.routes ?? []
+}
+
+export const fetchSessions = async (): Promise<LiveSession[]> => {
+  const res = await request<{ sessions: LiveSession[] }>('/api/sessions')
+  return res.sessions ?? []
+}

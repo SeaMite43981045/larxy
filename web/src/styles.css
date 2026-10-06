@@ -1,3 +1,59 @@
+/* Panel-wide custom properties and primitives.
+ *
+ * The accent is deliberately two-tiered. #00b585 measures 2.42:1 against a light
+ * surface, which is fine for a filled shape and not fine for anything read as
+ * text, so --accent-text carries a darker green in light mode. See docs/UI.md.
+ */
+
+:root {
+  --sans: system-ui, -apple-system, 'Segoe UI', Roboto, 'Noto Sans SC', 'Microsoft YaHei', sans-serif;
+  --mono: ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace;
+
+  --bg: #fff;
+  --panel: #fff;
+  --hover: #f4f4f5;
+  --row-hover: #fafafa;
+  --side-bg: #fafafa;
+  --border: #e8e8ea;
+  --border-strong: #d6d6da;
+
+  --text: #18181b;
+  --text-2: #6b6b74;
+  --text-3: #a1a1aa;
+
+  --accent: #00b585;
+  --accent-text: #00795a;
+  --accent-soft: rgba(0, 181, 133, 0.1);
+  --on-accent: #04120d;
+
+  --ok: #16a34a;
+  --bad: #dc2626;
+  --warn: #d97706;
+}
+
+html[data-theme='dark'] {
+  --bg: #0b0b0d;
+  --panel: #0b0b0d;
+  --hover: #1a1a1d;
+  --row-hover: #111113;
+  --side-bg: #111113;
+  --border: #232327;
+  --border-strong: #313137;
+
+  --text: #ededf0;
+  --text-2: #8b8b94;
+  --text-3: #5c5c66;
+
+  --accent: #2ed3a3;
+  --accent-text: #2ed3a3;
+  --accent-soft: rgba(46, 211, 163, 0.14);
+  --on-accent: #04120d;
+
+  --ok: #4ade80;
+  --bad: #f87171;
+  --warn: #fbbf24;
+}
+
 html,
 body,
 #app {
@@ -6,7 +62,131 @@ body,
 }
 
 body {
-  font-family:
-    system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial,
-    'Noto Sans SC', 'Microsoft YaHei', sans-serif;
+  background: var(--bg);
+  color: var(--text);
+  font: 13px/1.5 var(--sans);
+  -webkit-font-smoothing: antialiased;
+}
+
+/* Links need an explicit colour. Leaving them to the browser default makes them
+   blue and purple, which is the first thing that looks wrong in a restrained
+   design. */
+a {
+  color: var(--accent-text);
+  text-decoration: none;
+}
+
+a:hover {
+  text-decoration: underline;
+}
+
+/* Shared helpers, so a table or a figure reads the same on every page. */
+.mono {
+  font-family: var(--mono);
+}
+
+.num {
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+
+.muted {
+  color: var(--text-2);
+}
+
+.faint {
+  color: var(--text-3);
+}
+
+/* Plain tables rather than a component library's data table: the dense,
+   hairline-separated look is the design, and it is not worth fighting a grid's
+   internal padding to get there. Sorting and paging can come with the write API. */
+table.grid {
+  width: 100%;
+  border-collapse: collapse;
+}
+
+table.grid th {
+  text-align: left;
+  font-size: 10.5px;
+  font-weight: 500;
+  color: var(--text-3);
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  padding: 9px 16px;
+  border-bottom: 1px solid var(--border);
+}
+
+table.grid td {
+  padding: 10px 16px;
+  font-size: 12.5px;
+  border-bottom: 1px solid var(--border);
+  vertical-align: middle;
+}
+
+table.grid tbody tr:last-child td {
+  border-bottom: 0;
+}
+
+table.grid tbody tr:hover {
+  background: var(--row-hover);
+}
+
+.card {
+  border: 1px solid var(--border);
+  border-radius: 2px;
+  background: var(--panel);
+  overflow: hidden;
+}
+
+.card > header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 11px 16px;
+  border-bottom: 1px solid var(--border);
+}
+
+.card > header b {
+  font-size: 12.5px;
+  font-weight: 550;
+}
+
+.card > .body {
+  padding: 14px 16px;
+}
+
+.pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11.5px;
+  color: var(--text-2);
+}
+
+.pill .dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--text-3);
+}
+
+.pill.ok {
+  color: var(--ok);
+}
+.pill.ok .dot {
+  background: var(--ok);
+}
+.pill.bad {
+  color: var(--bad);
+}
+.pill.bad .dot {
+  background: var(--bad);
+}
+.pill.warn {
+  color: var(--warn);
+}
+.pill.warn .dot {
+  background: var(--warn);
 }

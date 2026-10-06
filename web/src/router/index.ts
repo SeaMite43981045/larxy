@@ -2,7 +2,11 @@ import { createRouter, createWebHistory } from 'vue-router'
 
 import AppLayout from '../layouts/AppLayout.vue'
 import DashboardView from '../views/DashboardView.vue'
+import InstancesView from '../views/InstancesView.vue'
 import LoginView from '../views/LoginView.vue'
+import LogsView from '../views/LogsView.vue'
+import RoutesView from '../views/RoutesView.vue'
+import SettingsView from '../views/SettingsView.vue'
 import { useAuthStore } from '../stores/auth'
 
 declare module 'vue-router' {
@@ -26,7 +30,16 @@ export const router = createRouter({
     {
       path: '/',
       component: AppLayout,
-      children: [{ path: '', name: 'dashboard', component: DashboardView }],
+      children: [
+        { path: '', name: 'dashboard', component: DashboardView },
+        // The selected instance is part of the URL, not just remembered state, so
+        // that a link can be shared and the back button behaves. The remembered
+        // value only decides where an unqualified /instances lands.
+        { path: 'instances/:name?', name: 'instances', component: InstancesView },
+        { path: 'routes', name: 'routes', component: RoutesView },
+        { path: 'logs', name: 'logs', component: LogsView },
+        { path: 'settings', name: 'settings', component: SettingsView },
+      ],
     },
     // Anything unknown belongs to the SPA shell.
     { path: '/:pathMatch(.*)*', redirect: '/' },

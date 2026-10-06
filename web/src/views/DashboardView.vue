@@ -1,31 +1,29 @@
 <script setup lang="ts">
-import { onMounted, ref } from 'vue'
+import { onBeforeUnmount, onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
-import {
-  NAlert,
-  NButton,
-  NCard,
-  NDescriptions,
-  NDescriptionsItem,
-  NSpace,
-  NSpin,
-  NTag,
-  NText,
-} from 'naive-ui'
+import { NAlert, NButton, NSpace } from 'naive-ui'
+import { CircleAlert, CircleCheck, RefreshCw } from '@lucide/vue'
 
-import { fetchStatus, type StatusResponse } from '../api/client'
+import { fetchInstances, fetchOverview, fetchRoutes, type InstanceView, type Overview, type RouteView } from '../api/client'
 
 const { t } = useI18n()
 
-const loading = ref(true)
+const overview = ref<Overview | null>(null)
+const instances = ref<InstanceView[]>([])
+const routes = ref<RouteView[]>([])
+const loading = ref(false)
 const errorMessage = ref('')
-const status = ref<StatusResponse | null>(null)
+
+let timer: number | undefined
 
 async function load(): Promise<void> {
   loading.value = true
-  errorMessage.value = ''
   try {
-    status.value = await fetchStatus()
+    const [o, i, r] = await Promise.all([fetchOverview(), fetchInstances(), fetchRoutes()])
+    overview.value = o
+    instances.value = i
+    routes.value = r
+    errorMessage.value = ''
   } catch (error) {
     errorMessage.value = error instanceof Error ? error.message : String(error)
   } finally {
@@ -33,120 +31,236 @@ async function load(): Promise<void> {
   }
 }
 
-onMounted(load)
+onMounted(() => {
+  void load()
+  // Live figures are cheap to read, so the dashboard refreshes on its own. A
+  // push channel is M4; polling is honest about what it is.
+  timer = window.setInterval(() => void load(), 5000)
+})
+
+onBeforeUnmount(() => {
+  if (timer !== undefined) window.clearInterval(timer)
+})
+
+function formatBytes(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`
+  const units = ['KB', 'MB', 'GB', 'TB']
+  let value = bytes / 1024
+  let unit = 0
+  while (value >= 1024 && unit < units.length - 1) {
+    value /= 1024
+    unit++
+  }
+  return `${value.toFixed(value >= 10 ? 0 : 1)} ${units[unit]}`
+}
 
 function formatUptime(seconds: number): string {
   const days = Math.floor(seconds / 86400)
   const hours = Math.floor((seconds % 86400) / 3600)
   const minutes = Math.floor((seconds % 3600) / 60)
-  const secs = seconds % 60
   const parts: string[] = []
-  if (days > 0) parts.push(`${days}d`)
-  if (hours > 0) parts.push(`${hours}h`)
-  if (minutes > 0) parts.push(`${minutes}m`)
-  parts.push(`${secs}s`)
+  if (days) parts.push(`${days}d`)
+  if (hours) parts.push(`${hours}h`)
+  if (minutes) parts.push(`${minutes}m`)
+  if (!parts.length) parts.push(`${seconds}s`)
   return parts.join(' ')
+}
+
+function healthClass(instance: InstanceView): string {
+  if (!instance.health.known) return 'pill warn'
+  return instance.health.healthy ? 'pill ok' : 'pill bad'
+}
+
+function healthLabel(instance: InstanceView): string {
+  if (!instance.health.known) return t('instances.healthUnknown')
+  if (instance.health.healthy) {
+    return `${t('instances.healthKnown')} · ${instance.health.latency_ms ?? 0} ms`
+  }
+  return t('instances.healthDown')
 }
 </script>
 
 <template>
-  <n-space vertical :size="16">
-    <n-card :title="t('dashboard.title')">
-      <template #header-extra>
-        <n-button size="small" :loading="loading" @click="load">
-          {{ t('common.refresh') }}
-        </n-button>
-      </template>
-
-      <n-alert v-if="errorMessage" type="error" :show-icon="true" class="block">
-        {{ t('dashboard.loadFailed') }}: {{ errorMessage }}
-      </n-alert>
-
-      <n-spin :show="loading">
-        <n-descriptions v-if="status" bordered :column="1" size="small">
-          <n-descriptions-item :label="t('dashboard.version')">
-            {{ status.version }} ({{ status.commit }})
-          </n-descriptions-item>
-          <n-descriptions-item :label="t('dashboard.uptime')">
-            {{ formatUptime(status.uptime_seconds) }}
-          </n-descriptions-item>
-          <n-descriptions-item :label="t('dashboard.runtime')">
-            {{ status.go_version }}
-          </n-descriptions-item>
-          <n-descriptions-item :label="t('dashboard.platform')">
-            {{ status.os }}/{{ status.arch }}
-          </n-descriptions-item>
-          <n-descriptions-item :label="t('dashboard.panelBind')">
-            {{ status.panel.bind }}
-          </n-descriptions-item>
-          <n-descriptions-item :label="t('dashboard.scheme')">
-            {{ status.panel.scheme }}
-          </n-descriptions-item>
-          <n-descriptions-item :label="t('dashboard.clientIp')">
-            {{ status.panel.client_ip }}
-            <n-tag v-if="status.panel.behind_trusted_proxy" size="small" type="info" class="tag">
-              {{ t('dashboard.behindProxy') }}
-            </n-tag>
-          </n-descriptions-item>
-          <n-descriptions-item :label="t('dashboard.databasePath')">
-            {{ status.database.path }}
-          </n-descriptions-item>
-          <n-descriptions-item :label="t('dashboard.dashboardBuilt')">
-            <n-tag size="small" :type="status.dashboard_built ? 'success' : 'warning'">
-              {{ status.dashboard_built ? t('common.yes') : t('common.no') }}
-            </n-tag>
-          </n-descriptions-item>
-          <n-descriptions-item :label="t('dashboard.dataPlane')">
-            <n-tag size="small" :type="status.data_plane.enabled ? 'success' : 'default'">
-              {{
-                status.data_plane.enabled
-                  ? t('dashboard.dataPlaneEnabled')
-                  : t('dashboard.dataPlaneDisabled')
-              }}
-            </n-tag>
-          </n-descriptions-item>
-          <n-descriptions-item v-if="status.data_plane.enabled" :label="t('dashboard.listeners')">
-            {{ status.data_plane.listeners.join(', ') || '—' }}
-          </n-descriptions-item>
-          <n-descriptions-item v-if="status.data_plane.enabled" :label="t('dashboard.routes')">
-            {{ status.data_plane.routes }}
-          </n-descriptions-item>
-          <n-descriptions-item
-            v-if="status.data_plane.enabled"
-            :label="t('dashboard.activeConnections')"
-          >
-            {{ status.data_plane.active_connections }}
-          </n-descriptions-item>
-        </n-descriptions>
-      </n-spin>
-    </n-card>
-
-    <n-alert v-if="status && !status.dashboard_built" type="warning" :show-icon="true">
-      <n-text strong>{{ t('dashboard.placeholderTitle') }}</n-text>
-      <br />
-      {{ t('dashboard.placeholderBody') }}
+  <n-space vertical :size="18">
+    <n-alert v-if="errorMessage" type="error" :show-icon="true">
+      {{ t('dashboard.loadFailed') }}: {{ errorMessage }}
     </n-alert>
 
-    <n-alert v-if="status && !status.data_plane.enabled" type="warning" :show-icon="true">
-      <n-text strong>{{ t('dashboard.dataPlaneOffTitle') }}</n-text>
-      <br />
-      {{ t('dashboard.dataPlaneOffBody') }}
-    </n-alert>
+    <section class="stats">
+      <div class="stat">
+        <div class="k">{{ t('dashboard.onlinePlayers') }}</div>
+        <div class="v">{{ overview?.players ?? 0 }}</div>
+        <div class="sub faint">
+          {{ t('instances.usedByRoutes', { n: overview?.routes ?? 0 }) }}
+        </div>
+      </div>
+      <div class="stat">
+        <div class="k">{{ t('dashboard.activeConnections') }}</div>
+        <div class="v">{{ overview?.connections ?? 0 }}</div>
+        <div class="sub faint">{{ overview?.instances ?? 0 }} instances</div>
+      </div>
+      <div class="stat">
+        <div class="k">{{ t('dashboard.bytesDown') }}</div>
+        <div class="v">{{ formatBytes(overview?.bytes_down ?? 0) }}</div>
+        <div class="sub faint">{{ t('dashboard.crumb') }}</div>
+      </div>
+      <div class="stat">
+        <div class="k">{{ t('dashboard.bytesOut') }}</div>
+        <div class="v">{{ formatBytes(overview?.bytes_up ?? 0) }}</div>
+        <div class="sub faint">
+          {{ t('dashboard.healthSummary', {
+            healthy: overview?.instances_healthy ?? 0,
+            known: overview?.instances_known ?? 0,
+          }) }}
+        </div>
+      </div>
+    </section>
 
-    <n-alert v-else-if="status" type="info" :show-icon="true">
-      <n-text strong>{{ t('dashboard.dataPlaneOnTitle') }}</n-text>
-      <br />
-      {{ t('dashboard.dataPlaneOnBody') }}
+    <div class="toolbar">
+      <span class="faint mono" style="font-size: 11px">
+        {{ overview?.version }} · up {{ formatUptime(overview?.uptime_seconds ?? 0) }}
+        <template v-if="overview?.listeners?.length"> · {{ overview.listeners.join(', ') }}</template>
+      </span>
+      <n-button size="small" :loading="loading" @click="load">
+        <template #icon><RefreshCw :size="14" :stroke-width="2" /></template>
+        {{ t('common.refresh') }}
+      </n-button>
+    </div>
+
+    <div class="grid2">
+      <div class="card">
+        <header>
+          <b>{{ t('dashboard.instancesTitle') }}</b>
+          <span class="pill">
+            <component :is="CircleCheck" :size="13" :stroke-width="2" />
+            {{ t('dashboard.healthSummary', {
+              healthy: overview?.instances_healthy ?? 0,
+              known: overview?.instances_known ?? 0,
+            }) }}
+          </span>
+        </header>
+        <table class="grid">
+          <thead>
+            <tr>
+              <th>{{ t('instances.displayName') }}</th>
+              <th>{{ t('instances.latency') }}</th>
+              <th class="num">{{ t('instances.colPlayer') }}</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr v-for="instance in instances" :key="instance.name">
+              <td>
+                {{ instance.name }}
+                <div class="faint mono" style="font-size: 11px">{{ instance.address }}</div>
+              </td>
+              <td>
+                <span :class="healthClass(instance)">
+                  <span class="dot" />
+                  {{ healthLabel(instance) }}
+                </span>
+              </td>
+              <td class="num">{{ instance.players }}</td>
+            </tr>
+            <tr v-if="!instances.length">
+              <td colspan="3" class="muted">{{ t('dashboard.noInstances') }}</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div class="card">
+        <header><b>{{ t('dashboard.routesTitle') }}</b></header>
+        <table class="grid">
+          <thead>
+            <tr>
+              <th>{{ t('routes.colHosts') }}</th>
+              <th>{{ t('routes.colInstances') }}</th>
+              <th class="num">{{ t('routes.colPlayers') }}</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr v-for="item in routes" :key="item.name">
+              <td class="mono">{{ item.hosts.concat(item.wildcards).join(', ') }}</td>
+              <td class="mono muted">{{ item.instances.join(', ') }}</td>
+              <td class="num">{{ item.players }}</td>
+            </tr>
+            <tr v-if="!routes.length">
+              <td colspan="3" class="muted">{{ t('dashboard.noRoutes') }}</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+
+    <!-- Stated rather than drawn: a chart would need historical sampling, and
+         inventing a curve would be worse than saying so. -->
+    <n-alert type="info" :show-icon="true" :bordered="true">
+      <template #icon><CircleAlert :size="16" :stroke-width="2" /></template>
+      {{ t('dashboard.trafficPending') }}
     </n-alert>
   </n-space>
 </template>
 
 <style scoped>
-.block {
-  margin-bottom: 16px;
+.stats {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  border-top: 1px solid var(--border);
+  border-bottom: 1px solid var(--border);
 }
 
-.tag {
-  margin-left: 8px;
+.stat {
+  padding: 15px 20px 15px 0;
+}
+
+.stat + .stat {
+  border-left: 1px solid var(--border);
+  padding-left: 20px;
+}
+
+.stat .k {
+  font-size: 11px;
+  color: var(--text-3);
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+}
+
+.stat .v {
+  margin-top: 5px;
+  font-size: 25px;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  font-variant-numeric: tabular-nums;
+}
+
+.stat .sub {
+  margin-top: 5px;
+  font-size: 11px;
+}
+
+.toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.grid2 {
+  display: grid;
+  grid-template-columns: 1.2fr 1fr;
+  gap: 16px;
+}
+
+@media (max-width: 1100px) {
+  .stats {
+    grid-template-columns: repeat(2, 1fr);
+  }
+  .stat:nth-child(3) {
+    border-left: 0;
+    padding-left: 0;
+  }
+  .grid2 {
+    grid-template-columns: 1fr;
+  }
 }
 </style>
