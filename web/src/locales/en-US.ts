@@ -126,14 +126,32 @@ const enUS: typeof zhCN = {
     colUp: 'Up',
     colDown: 'Down',
 
-    readOnlyNote: 'Read-only for now: the write API and hot reload are the next step.',
+    saved: 'Saved, and already in force',
+    created: 'Created',
+    deleted: 'Deleted',
+    confirmDeleteTitle: 'Delete instance',
+    confirmDeleteBody:
+      'If routes still point here the delete is refused, and the refusal names them.',
     loadFailed: 'Failed to load instances',
   },
   routes: {
     title: 'Routes',
     crumb: 'hostname → instance',
     pending:
-      'Not designed yet: editing hostnames and wildcards, and per-route connection detail. Historical session search needs sessions to be persisted, which is M4.',
+      'Not designed yet: per-route connection detail. Historical session search needs sessions to be persisted, which is M4.',
+    newRoute: 'New route',
+    editRoute: 'Edit route',
+    hotReloadHint: 'Changes take effect immediately, with no restart.',
+    hostsPlaceholder: 'mc.example.com\n*.example.com',
+    hostsHint:
+      'One per line. A line starting with *. is treated as a wildcard; the rest are exact hostnames.',
+    targetsPlaceholder: 'Choose the instances this route may serve',
+    confirmDeleteTitle: 'Delete route',
+    confirmDeleteBody:
+      'That hostname stops being proxied immediately, and answers with the proxy’s own MOTD.',
+    created: 'Created, and already in force',
+    saved: 'Saved, and already in force',
+    deleted: 'Deleted, and already in force',
     colName: 'Name',
     colHosts: 'Hostnames',
     colInstances: 'Instances',

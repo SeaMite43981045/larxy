@@ -1,29 +1,56 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
-import { NAlert, NCheckbox, NInput, NRadio, NResult, NSpace, NTag } from 'naive-ui'
-import { CircleAlert, Plus, Search } from '@lucide/vue'
+import {
+  NAlert,
+  NButton,
+  NCheckbox,
+  NInput,
+  NInputNumber,
+  NModal,
+  NPopconfirm,
+  NRadio,
+  NResult,
+  NSpace,
+  NTag,
+  useMessage,
+} from 'naive-ui'
+import { CircleAlert, Plus, RefreshCw, Search, Trash2 } from '@lucide/vue'
 
 import {
+  createInstance,
+  deleteInstance,
   fetchInstance,
   fetchInstances,
+  updateInstance,
   type InstanceView,
   type LiveSession,
 } from '../api/client'
+import { useAuthStore } from '../stores/auth'
 
 const { t } = useI18n()
 const route = useRoute()
 const router = useRouter()
+const auth = useAuthStore()
+const message = useMessage()
 
 /** Where the last-viewed instance is remembered. See docs/UI.md. */
 const STORAGE_KEY = 'larxy.selectedInstance'
+
+const FORWARDING_MODES = ['none', 'proxy_v2', 'bungee_legacy'] as const
 
 const instances = ref<InstanceView[]>([])
 const players = ref<LiveSession[]>([])
 const search = ref('')
 const loading = ref(false)
+const saving = ref(false)
 const errorMessage = ref('')
+
+const canWrite = computed(() => auth.can('instances.write'))
+// Only an unrestricted writer may create: a scoped one would not be able to
+// manage what it had just made.
+const canCreate = computed(() => canWrite.value && (auth.user?.all_instances ?? false))
 
 const requestedName = computed(() =>
   typeof route.params.name === 'string' ? route.params.name : '',
@@ -34,8 +61,7 @@ const requestedName = computed(() =>
  *
  * A name in the URL that no longer exists resolves to null rather than to a
  * phantom instance: a backend can be removed between visits, and the honest
- * answer is the empty state. That is the edge case "remember my last choice"
- * usually ships without.
+ * answer is the empty state.
  */
 const selected = computed(
   () => instances.value.find((item) => item.name === requestedName.value) ?? null,
@@ -47,6 +73,48 @@ const filtered = computed(() => {
   return instances.value.filter(
     (item) =>
       item.name.toLowerCase().includes(needle) || item.address.toLowerCase().includes(needle),
+  )
+})
+
+/**
+ * The editable copy of the selected instance.
+ *
+ * Edits are held here rather than written straight through, so a half-typed
+ * address is not sent, and "there are unsaved changes" is a question the UI can
+ * actually answer.
+ */
+const draft = reactive({
+  address: '',
+  weight: 1,
+  enabled: true,
+  maintenance: false,
+  maintenanceMOTD: '',
+  motdOverride: '',
+  forwarding: 'none',
+})
+
+function resetDraft(instance: InstanceView | null): void {
+  if (!instance) return
+  draft.address = instance.address
+  draft.weight = instance.weight
+  draft.enabled = instance.enabled
+  draft.maintenance = instance.maintenance
+  draft.maintenanceMOTD = instance.maintenance_motd
+  draft.motdOverride = instance.motd_override
+  draft.forwarding = instance.forwarding
+}
+
+const dirty = computed(() => {
+  const instance = selected.value
+  if (!instance) return false
+  return (
+    draft.address !== instance.address ||
+    draft.weight !== instance.weight ||
+    draft.enabled !== instance.enabled ||
+    draft.maintenance !== instance.maintenance ||
+    draft.maintenanceMOTD !== instance.maintenance_motd ||
+    draft.motdOverride !== instance.motd_override ||
+    draft.forwarding !== instance.forwarding
   )
 })
 
@@ -71,7 +139,7 @@ async function loadDetail(name: string): Promise<void> {
     const res = await fetchInstance(name)
     players.value = res.players ?? []
   } catch {
-    // The detail is supplementary; the empty state and the list still stand.
+    // The detail is supplementary; the list and the empty state still stand.
     players.value = []
   }
 }
@@ -84,9 +152,6 @@ async function select(name: string): Promise<void> {
 onMounted(async () => {
   await loadList()
 
-  // Nothing named in the URL: restore the remembered instance, but only if it
-  // still exists. Otherwise the empty state is shown, which is what a first visit
-  // gets as well.
   if (!requestedName.value) {
     const remembered = localStorage.getItem(STORAGE_KEY)
     if (remembered && instances.value.some((item) => item.name === remembered)) {
@@ -97,11 +162,86 @@ onMounted(async () => {
   await loadDetail(requestedName.value)
 })
 
-watch(requestedName, (name) => {
-  void loadDetail(name)
+watch(requestedName, async (name) => {
+  resetDraft(instances.value.find((item) => item.name === name) ?? null)
+  await loadDetail(name)
 })
 
-function formatBytes(bytes: number): string {
+// A refresh replaces the list, so the draft is re-seeded from whatever the server
+// now reports rather than being left to drift.
+watch(instances, (list) => {
+  resetDraft(list.find((item) => item.name === requestedName.value) ?? null)
+})
+
+async function save(): Promise<void> {
+  const instance = selected.value
+  if (!instance) return
+
+  saving.value = true
+  try {
+    const res = await updateInstance(instance.name, {
+      address: draft.address,
+      weight: draft.weight,
+      enabled: draft.enabled,
+      maintenance: draft.maintenance,
+      maintenance_motd: draft.maintenanceMOTD,
+      motd_override: draft.motdOverride,
+      forwarding: draft.forwarding,
+    })
+    instances.value = res.instances
+    message.success(t('instances.saved'))
+  } catch (error) {
+    message.error(error instanceof Error ? error.message : String(error))
+  } finally {
+    saving.value = false
+  }
+}
+
+async function remove(instance: InstanceView): Promise<void> {
+  try {
+    const res = await deleteInstance(instance.name)
+    instances.value = res.instances
+    message.success(t('instances.deleted'))
+    if (instance.name === requestedName.value) {
+      localStorage.removeItem(STORAGE_KEY)
+      await router.replace({ name: 'instances', params: {} })
+    }
+  } catch (error) {
+    // The common failure is a route still pointing here; the server says which.
+    message.error(error instanceof Error ? error.message : String(error))
+  }
+}
+
+// ---- create -----------------------------------------------------------------
+
+const createDialog = ref(false)
+const newInstance = reactive({
+  name: '',
+  address: '',
+  weight: 1,
+  forwarding: 'none',
+})
+
+function openCreate(): void {
+  Object.assign(newInstance, { name: '', address: '', weight: 1, forwarding: 'none' })
+  createDialog.value = true
+}
+
+async function submitCreate(): Promise<void> {
+  try {
+    const res = await createInstance({ ...newInstance })
+    instances.value = res.instances
+    createDialog.value = false
+    message.success(t('instances.created'))
+    await select(newInstance.name)
+  } catch (error) {
+    message.error(error instanceof Error ? error.message : String(error))
+  }
+}
+
+// ---- helpers ----------------------------------------------------------------
+
+function forwardBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`
   const units = ['KB', 'MB', 'GB', 'TB']
   let value = bytes / 1024
@@ -115,11 +255,8 @@ function formatBytes(bytes: number): string {
 
 function formatDuration(seconds: number): string {
   const total = Math.max(0, Math.floor(seconds))
-  const h = Math.floor(total / 3600)
-  const m = Math.floor((total % 3600) / 60)
-  const s = total % 60
   const pad = (n: number) => String(n).padStart(2, '0')
-  return `${pad(h)}:${pad(m)}:${pad(s)}`
+  return `${pad(Math.floor(total / 3600))}:${pad(Math.floor((total % 3600) / 60))}:${pad(total % 60)}`
 }
 
 function healthClass(instance: InstanceView): string {
@@ -127,10 +264,28 @@ function healthClass(instance: InstanceView): string {
   return instance.health.healthy ? 'pill ok' : 'pill bad'
 }
 
+function healthLabel(instance: InstanceView): string {
+  if (!instance.health.known) return t('instances.healthUnknown')
+  if (instance.health.healthy) return t('instances.healthKnown')
+  return t('instances.healthDown')
+}
+
 function forwardingHint(mode: string): string {
   if (mode === 'proxy_v2') return t('instances.forwardingHintProxyV2')
   if (mode === 'bungee_legacy') return t('instances.forwardingHintBungee')
   return t('instances.forwardingHintNone')
+}
+
+function forwardingLabel(mode: string): string {
+  if (mode === 'proxy_v2') return t('instances.forwardingProxyV2')
+  if (mode === 'bungee_legacy') return t('instances.forwardingBungee')
+  return t('instances.forwardingNone')
+}
+
+function forwardingNote(mode: string): string {
+  if (mode === 'proxy_v2') return t('instances.forwardingProxyV2Hint')
+  if (mode === 'bungee_legacy') return t('instances.forwardingBungeeHint')
+  return t('instances.forwardingNoneHint')
 }
 </script>
 
@@ -138,11 +293,6 @@ function forwardingHint(mode: string): string {
   <n-space vertical :size="16">
     <n-alert v-if="errorMessage" type="error" :show-icon="true">
       {{ t('instances.loadFailed') }}: {{ errorMessage }}
-    </n-alert>
-
-    <n-alert type="info" :show-icon="true" :bordered="true">
-      <template #icon><CircleAlert :size="16" :stroke-width="2" /></template>
-      {{ t('instances.readOnlyNote') }}
     </n-alert>
 
     <div class="master-detail">
@@ -175,10 +325,14 @@ function forwardingHint(mode: string): string {
         </ul>
 
         <div class="master-ft">
-          <button class="ghost-btn" disabled>
-            <Plus :size="14" :stroke-width="2" />
+          <n-button v-if="canCreate" size="tiny" quaternary block @click="openCreate">
+            <template #icon><Plus :size="13" :stroke-width="2" /></template>
             {{ t('instances.newInstance') }}
-          </button>
+          </n-button>
+          <n-button v-else size="tiny" quaternary block disabled>
+            <template #icon><Plus :size="13" :stroke-width="2" /></template>
+            {{ t('instances.newInstance') }}
+          </n-button>
         </div>
       </aside>
 
@@ -189,13 +343,7 @@ function forwardingHint(mode: string): string {
               {{ selected.name }}
               <span :class="healthClass(selected)">
                 <span class="dot" />
-                {{
-                  !selected.health.known
-                    ? t('instances.healthUnknown')
-                    : selected.health.healthy
-                      ? t('instances.healthKnown')
-                      : t('instances.healthDown')
-                }}
+                {{ healthLabel(selected) }}
               </span>
             </h2>
             <div class="faint mono" style="font-size: 11.5px">
@@ -205,13 +353,35 @@ function forwardingHint(mode: string): string {
               </template>
               · {{ t('instances.usedByRoutes', { n: selected.routes.length }) }}
             </div>
-            <div v-if="selected.health.known && !selected.health.healthy" class="faint" style="font-size: 11.5px">
+            <div
+              v-if="selected.health.known && !selected.health.healthy"
+              class="faint"
+              style="font-size: 11.5px"
+            >
               {{ selected.health.error }}
             </div>
           </div>
-          <div class="row-actions">
-            <n-checkbox :checked="selected.enabled" disabled>{{ t('instances.enabled') }}</n-checkbox>
-          </div>
+
+          <n-space v-if="canWrite" :size="8" align="center">
+            <n-button size="small" :loading="loading" @click="loadList">
+              <template #icon><RefreshCw :size="14" :stroke-width="2" /></template>
+            </n-button>
+            <n-button size="small" type="primary" :disabled="!dirty" :loading="saving" @click="save">
+              {{ t('users.save') }}
+            </n-button>
+            <n-popconfirm @positive-click="remove(selected)">
+              <template #trigger>
+                <n-button size="small" quaternary type="error">
+                  <template #icon><Trash2 :size="14" :stroke-width="2" /></template>
+                </n-button>
+              </template>
+              <div><b>{{ t('instances.confirmDeleteTitle') }}</b></div>
+              <div>{{ t('instances.confirmDeleteBody') }}</div>
+            </n-popconfirm>
+          </n-space>
+          <n-button v-else size="small" :loading="loading" @click="loadList">
+            <template #icon><RefreshCw :size="14" :stroke-width="2" /></template>
+          </n-button>
         </div>
 
         <section class="block">
@@ -234,8 +404,8 @@ function forwardingHint(mode: string): string {
                   <td class="mono muted">{{ session.client_addr }}</td>
                   <td class="mono faint">{{ session.protocol }}</td>
                   <td class="num mono">{{ formatDuration(session.duration_seconds) }}</td>
-                  <td class="num mono">{{ formatBytes(session.bytes_up) }}</td>
-                  <td class="num mono">{{ formatBytes(session.bytes_down) }}</td>
+                  <td class="num mono">{{ forwardBytes(session.bytes_up) }}</td>
+                  <td class="num mono">{{ forwardBytes(session.bytes_down) }}</td>
                 </tr>
                 <tr v-if="!players.length">
                   <td colspan="6" class="muted">{{ t('instances.playersEmpty') }}</td>
@@ -254,15 +424,15 @@ function forwardingHint(mode: string): string {
             </label>
             <label>
               {{ t('instances.address') }}
-              <n-input :value="selected.address" size="small" disabled class="mono" />
+              <n-input v-model:value="draft.address" size="small" :disabled="!canWrite" class="mono" />
             </label>
             <label>
               {{ t('instances.weight') }}
-              <n-input :value="String(selected.weight)" size="small" disabled />
+              <n-input-number v-model:value="draft.weight" size="small" :min="0" :disabled="!canWrite" />
             </label>
             <label class="inline">
-              <n-checkbox :checked="selected.enabled" disabled>
-                {{ t('instances.joinLoadBalancing') }}
+              <n-checkbox v-model:checked="draft.enabled" :disabled="!canWrite">
+                {{ t('instances.enabled') }}
               </n-checkbox>
             </label>
           </div>
@@ -271,31 +441,22 @@ function forwardingHint(mode: string): string {
         <section class="block">
           <h3>{{ t('instances.forwarding') }}</h3>
           <div class="radios">
-            <label :class="{ on: selected.forwarding === 'none' }">
-              <n-radio :checked="selected.forwarding === 'none'" disabled :value="'none'" />
+            <label
+              v-for="mode in FORWARDING_MODES"
+              :key="mode"
+              :class="{ on: draft.forwarding === mode }"
+              @click="canWrite && (draft.forwarding = mode)"
+            >
+              <n-radio :checked="draft.forwarding === mode" :disabled="!canWrite" :value="mode" />
               <span class="txt">
-                {{ t('instances.forwardingNone') }}
-                <span class="faint">{{ t('instances.forwardingNoneHint') }}</span>
-              </span>
-            </label>
-            <label :class="{ on: selected.forwarding === 'proxy_v2' }">
-              <n-radio :checked="selected.forwarding === 'proxy_v2'" disabled :value="'proxy_v2'" />
-              <span class="txt">
-                {{ t('instances.forwardingProxyV2') }}
-                <span class="faint">{{ t('instances.forwardingProxyV2Hint') }}</span>
-              </span>
-            </label>
-            <label :class="{ on: selected.forwarding === 'bungee_legacy' }">
-              <n-radio :checked="selected.forwarding === 'bungee_legacy'" disabled :value="'bungee_legacy'" />
-              <span class="txt">
-                {{ t('instances.forwardingBungee') }}
-                <span class="faint">{{ t('instances.forwardingBungeeHint') }}</span>
+                {{ forwardingLabel(mode) }}
+                <span class="faint">{{ forwardingNote(mode) }}</span>
               </span>
             </label>
           </div>
           <div class="hint">
             <CircleAlert :size="15" :stroke-width="2" />
-            <div>{{ forwardingHint(selected.forwarding) }}</div>
+            <div>{{ forwardingHint(draft.forwarding) }}</div>
           </div>
         </section>
 
@@ -303,20 +464,20 @@ function forwardingHint(mode: string): string {
           <h3>{{ t('instances.motdMaintenance') }}</h3>
           <div class="field-grid">
             <label class="inline">
-              <n-checkbox :checked="selected.maintenance" disabled>
+              <n-checkbox v-model:checked="draft.maintenance" :disabled="!canWrite">
                 {{ t('instances.maintenanceMode') }}
               </n-checkbox>
             </label>
             <label>
               {{ t('instances.maintenanceMOTD') }}
-              <n-input :value="selected.maintenance_motd" size="small" disabled />
+              <n-input v-model:value="draft.maintenanceMOTD" size="small" :disabled="!canWrite" />
             </label>
             <label>
               {{ t('instances.motdOverride') }}
               <n-input
-                :value="selected.motd_override"
+                v-model:value="draft.motdOverride"
                 size="small"
-                disabled
+                :disabled="!canWrite"
                 :placeholder="t('instances.motdOverridePlaceholder')"
               />
             </label>
@@ -340,7 +501,7 @@ function forwardingHint(mode: string): string {
       </div>
 
       <!-- Nothing selected: a first visit, or a remembered instance that has since
-           been removed. status="info", not 404 or error — nothing went wrong. -->
+           been removed. status="info", not an error — nothing went wrong. -->
       <n-result
         v-else
         status="info"
@@ -349,6 +510,47 @@ function forwardingHint(mode: string): string {
         :description="t('instances.emptyBody')"
       />
     </div>
+
+    <n-modal v-model:show="createDialog">
+      <div class="dialog card">
+        <header><b>{{ t('instances.newInstance') }}</b></header>
+        <div class="body">
+          <n-space vertical :size="12">
+            <label class="field">
+              {{ t('instances.displayName') }}
+              <n-input v-model:value="newInstance.name" size="small" class="mono" />
+            </label>
+            <label class="field">
+              {{ t('instances.address') }}
+              <n-input
+                v-model:value="newInstance.address"
+                size="small"
+                class="mono"
+                placeholder="127.0.0.1:25566"
+              />
+            </label>
+            <label class="field">
+              {{ t('instances.forwarding') }}
+              <n-radio
+                v-for="mode in FORWARDING_MODES"
+                :key="mode"
+                :checked="newInstance.forwarding === mode"
+                :value="mode"
+                @change="newInstance.forwarding = mode"
+              >
+                {{ forwardingLabel(mode) }}
+              </n-radio>
+            </label>
+          </n-space>
+        </div>
+        <footer>
+          <n-space justify="end" :size="8">
+            <n-button size="small" @click="createDialog = false">{{ t('users.cancel') }}</n-button>
+            <n-button size="small" type="primary" @click="submitCreate">{{ t('users.save') }}</n-button>
+          </n-space>
+        </footer>
+      </div>
+    </n-modal>
   </n-space>
 </template>
 
@@ -373,7 +575,7 @@ function forwardingHint(mode: string): string {
 }
 
 .master-ft {
-  padding: 10px;
+  padding: 8px;
   border-top: 1px solid var(--border);
 }
 
@@ -434,22 +636,6 @@ function forwardingHint(mode: string): string {
   color: var(--text-2);
 }
 
-.ghost-btn {
-  width: 100%;
-  height: 26px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 6px;
-  border: 1px solid transparent;
-  border-radius: 2px;
-  background: transparent;
-  color: var(--text-3);
-  font: inherit;
-  font-size: 11.5px;
-  cursor: not-allowed;
-}
-
 .detail {
   display: flex;
   flex-direction: column;
@@ -473,10 +659,6 @@ function forwardingHint(mode: string): string {
   display: flex;
   align-items: center;
   gap: 9px;
-}
-
-.row-actions {
-  flex: 0 0 auto;
 }
 
 .block h3 {
@@ -503,7 +685,8 @@ function forwardingHint(mode: string): string {
   gap: 12px 16px;
 }
 
-.field-grid label {
+.field-grid label,
+.field {
   display: flex;
   flex-direction: column;
   gap: 5px;
@@ -535,6 +718,7 @@ function forwardingHint(mode: string): string {
   padding: 11px 13px;
   font-size: 12.5px;
   border-bottom: 1px solid var(--border);
+  cursor: pointer;
 }
 
 .radios label:last-child {
@@ -572,6 +756,16 @@ function forwardingHint(mode: string): string {
   flex: 0 0 auto;
   margin-top: 2px;
   color: var(--accent-text);
+}
+
+.dialog {
+  width: 440px;
+  max-width: 92vw;
+}
+
+.dialog footer {
+  padding: 12px 16px;
+  border-top: 1px solid var(--border);
 }
 
 @media (max-width: 1100px) {

@@ -255,6 +255,64 @@ export const fetchSessions = async (): Promise<LiveSession[]> => {
   return res.sessions ?? []
 }
 
+// ---- configuration writes ---------------------------------------------------
+
+export interface InstanceWrite {
+  name?: string
+  address?: string
+  enabled?: boolean
+  weight?: number
+  forwarding?: string
+  maintenance?: boolean
+  maintenance_motd?: string
+  motd_override?: string
+}
+
+/**
+ * Creates an instance.
+ *
+ * The server requires an unrestricted instances.write permission: an instance
+ * created by a scoped account would fall outside that account's own scope.
+ */
+export const createInstance = (body: InstanceWrite): Promise<{ instances: InstanceView[] }> =>
+  request('/api/instances', { method: 'POST', body: JSON.stringify(body) })
+
+/**
+ * Updates an instance. The body is a partial update: omitted fields keep their
+ * current values, so a switch can be flipped without resending everything.
+ */
+export const updateInstance = (
+  name: string,
+  body: InstanceWrite,
+): Promise<{ instances: InstanceView[] }> =>
+  request(`/api/instances/${encodeURIComponent(name)}`, {
+    method: 'PUT',
+    body: JSON.stringify(body),
+  })
+
+export const deleteInstance = (name: string): Promise<{ instances: InstanceView[] }> =>
+  request(`/api/instances/${encodeURIComponent(name)}`, { method: 'DELETE' })
+
+export interface RouteWrite {
+  name?: string
+  hosts?: string[]
+  wildcards?: string[]
+  instances?: string[]
+  lb?: string
+}
+
+export const createRoute = (body: RouteWrite): Promise<{ routes: RouteView[] }> =>
+  request('/api/routes', { method: 'POST', body: JSON.stringify(body) })
+
+export const updateRoute = (name: string, body: RouteWrite): Promise<{ routes: RouteView[] }> =>
+  request(`/api/routes/${encodeURIComponent(name)}`, {
+    method: 'PUT',
+    body: JSON.stringify(body),
+  })
+
+export const deleteRoute = (name: string): Promise<{ routes: RouteView[] }> =>
+  request(`/api/routes/${encodeURIComponent(name)}`, { method: 'DELETE' })
+
 // ---- accounts and roles -----------------------------------------------------
 
 export interface UsersPayload {
