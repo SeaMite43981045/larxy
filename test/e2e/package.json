@@ -1,0 +1,13 @@
+{
+  "name": "larxy-e2e",
+  "private": true,
+  "version": "0.1.0",
+  "description": "End-to-end verification of the larxy Minecraft data plane, driven by an independent third-party client implementation.",
+  "type": "commonjs",
+  "scripts": {
+    "verify": "node verify-m1.js"
+  },
+  "dependencies": {
+    "minecraft-protocol": "^1.68.0"
+  }
+}

@@ -554,8 +554,8 @@ larxy/
 
 | 阶段 | 内容 | 完成判据 |
 |---|---|---|
-| **M0 骨架** | Go module、Vite 工程、`go:embed` 打通、SQLite 迁移、登录、`/api/health` | 单二进制启动，浏览器能登录看到空面板 |
-| **M1 核心转发** | `mcproto` 解析器、单路由、Handshake 分流、splice、status 路径 | **真 MC 客户端**连代理能进一个真实 Paper 后端 |
+| **M0 骨架** ✅ | Go module、Vite 工程、`go:embed` 打通、SQLite 迁移、登录、`/api/health` | 单二进制启动，浏览器能登录看到空面板 → **已完成**（§16.3） |
+| **M1 核心转发** ✅ | `mcproto` 解析器、单路由、Handshake 分流、splice、status 路径 | **真 MC 客户端**连代理能进一个真实 Paper 后端 → **已完成**（§16.3） |
 | **M2 路由与面板** | 路由/别名/后端 CRUD、热重载、实时监控、玩家列表 | 面板加一条路由，不重启即生效并能看到玩家名字 |
 | **M3 高级能力** | LB + 健康检查、限流与 ACL、离线/维护 MOTD、IP 透传两模式、日志 | Paper 侧日志显示玩家真实 IP |
 | **M4 历史统计** | 采样落库、降采样保留、ECharts 图表、会话历史 | 30 天数据能按粒度正确绘制 |
@@ -637,7 +637,38 @@ larxy/
 | SQLite | ✅ WAL 生效 |
 | 构建健康度 | ✅ `gofmt` 无输出、`go vet ./...` 干净 |
 
-### 16.4 明确「不确定」的条目（不阻塞设计，但**不得当事实使用**）
+### 16.4 M1 完成情况（已验证）
+
+对照 M1 判据「**真 MC 客户端连代理能进一个真实 Paper 后端**」。验证采用**第三方独立客户端实现**（`node-minecraft-protocol` 1.68.0）驱动，因为如果客户端和代理出自同一作者，双方对协议的同一个误解会互相抵消——测试会通过，而真实玩家依然连不上。
+
+后端：**Paper 26.1.2 build 74**（协议 775），`online-mode=false`，独立目录 `testserver/paper261/`。
+客户端版本被约束在 26.1（775）：`minecraft-protocol` 支持的版本到 26.1 为止，而 26.2 是协议 776，对不上会登录失败。
+
+| 验证项 | 结果 |
+|---|---|
+| 按域名路由 + 状态透传 | ✅ 客户端拿到的是**后端自己的** MOTD（`larxy M1 test backend`）、协议号 **775**、人数 `0/20` |
+| 域名归一化在真实路径生效 | ✅ `MC.Larxy.TEST`、`mc.larxy.test.`、`MC.Larxy.TEST.` 全部命中；代理日志同时记录了 `raw_host` 原文 |
+| 未匹配域名 | ✅ 回可读状态响应，且 `version.protocol` **回显客户端协议号**（否则该条目会被标为版本不兼容、提示根本不显示） |
+| 裸 IP（扫描器行为） | ✅ **一个字节都不回** |
+| **真实客户端登录** | ✅ 客户端走完 `connect → login`；**Paper 自己的日志**记录 `UUID of player LarxyBot is c74396ac-…`、`LarxyBot joined the game`、`logged in with entity id 1` |
+| 代理侧会话记录 | ✅ `player=LarxyBot route=paper backend=127.0.0.1:25566 bytes_up=54 bytes_down=33036` |
+| 跨协议版本构建 | ✅ `GOOS=linux/amd64` 与 `linux/arm64` 交叉编译通过；`go vet` 干净；所有单测通过 |
+| 仓库内回归测试 | ✅ `internal/mcproto`（VarInt/帧/包，含**读到一半遇 EOF 必须立即报错**的专项用例）、`internal/router`（归一化/通配符优先级/配置校验）、`internal/proxy`（14 个集成用例，含**握手与登录包同段到达**的字节精确性断言） |
+
+`test/e2e/` 下的验证脚本与配置已纳入版本控制，可按 `test/e2e/README.md` 复现。
+
+#### M1 期间对设计的两处修正
+
+1. **不需要检测 `Encryption Request` 就能安全停止解析**（比 §4 原设计更保守）。
+   原设计是「解析到 Encryption Request 即停止解析」。但客户端在登录态下**必须先发 Login Start**，而它一定早于服务端给出的任何加密协商——所以**读完 Login Start 就停**即可，永远不必去解析服务端方向的包。这既简化了实现，也把「误把密文当协议解析」的可能性从根上消除了。
+2. **回放方案从「记录已读字节 + 偏移」改为「每个 Frame 自带原始字节」**。
+   frame reader 逐帧返回它在线上占用的完整字节，转发一帧、再转发一帧，读完即交给 `io.Copy`；读失败时 `Pending()` 交回**读到一半的字节**，保证零丢失、零重复。这样从结构上不可能出现 mc-router 那类「假设长度字段占 1 字节 / 只回放已消费部分」的错位 bug。
+
+#### 另外修掉一个只在 Windows 上暴露的缺陷
+
+`syscall.ECONNRESET` 在 Windows 上并非真实的 socket 错误码（它属于 Go 那段「为满足 os 包期望而发明」的常量），连接被重置时携带的是 **`WSAECONNRESET`(10054)**。原先的 `errors.Is(err, syscall.ECONNRESET)` 因此在 Windows 上**静默失效**，每次玩家直接关闭客户端都会被记成 `WARN`，把真正的故障淹掉。已按平台拆分为 `errno_windows.go` / `errno_other.go` 两个构建标签文件。
+
+### 16.5 明确「不确定」的条目（不阻塞设计，但**不得当事实使用**）
 
 | 条目 | 状态 |
 |---|---|

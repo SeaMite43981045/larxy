@@ -12,6 +12,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/SeaMite43981045/larxy/internal/router"
 )
 
 // Defaults chosen for the intended deployment: larxy binds the panel to
@@ -24,14 +26,11 @@ const (
 )
 
 // Config is the root configuration.
-//
-// Note: the Minecraft data plane (proxy listeners, routes, backends) is not
-// configured here yet; it arrives with milestone M1/M2 and lives in the
-// database so that the panel can edit it at runtime.
 type Config struct {
 	Panel    Panel    `json:"panel"`
 	Database Database `json:"database"`
 	Log      Log      `json:"log"`
+	Proxy    Proxy    `json:"proxy"`
 }
 
 // Panel configures the HTTP control plane.
@@ -65,6 +64,63 @@ type Log struct {
 	Level string `json:"level"`
 }
 
+// Proxy configures the Minecraft data plane.
+//
+// Routes live here in M1 so that hostname routing can be exercised end to end
+// before the panel is able to edit it. M2 moves them into SQLite, at which point
+// this section becomes the seed for a fresh database rather than the source of
+// truth.
+type Proxy struct {
+	// Listeners are the TCP sockets players connect to. Several are supported
+	// because the port is part of how a player reaches a server, and because a
+	// per-listener default route lets one host serve otherwise unrelated servers.
+	Listeners []ProxyListener `json:"listeners"`
+
+	// Routes map hostnames to backends.
+	Routes []router.Route `json:"routes"`
+
+	// StatusVersionName is the version name in responses the proxy generates
+	// itself. It is not the protocol number: that is always echoed from the
+	// client, so a listing never appears version-incompatible.
+	StatusVersionName string `json:"status_version_name"`
+	// UnmatchedMOTD is shown when a hostname resolves to no route.
+	UnmatchedMOTD string `json:"unmatched_motd"`
+	// BackendDownMOTD is shown when a route exists but its backend is
+	// unreachable.
+	BackendDownMOTD string `json:"backend_down_motd"`
+	// AnswerUnmatchedStatus makes an unmatched hostname that looks like a name
+	// (rather than a bare IP) receive a readable status response. A bare IP never
+	// does, so the proxy does not announce itself to port scanners.
+	AnswerUnmatchedStatus bool `json:"answer_unmatched_status"`
+
+	HandshakeTimeoutSeconds      int `json:"handshake_timeout_seconds"`
+	LoginStartTimeoutSeconds     int `json:"login_start_timeout_seconds"`
+	BackendDialTimeoutSeconds    int `json:"backend_dial_timeout_seconds"`
+	StatusExchangeTimeoutSeconds int `json:"status_exchange_timeout_seconds"`
+}
+
+// ProxyListener is one Minecraft listen socket.
+type ProxyListener struct {
+	Bind         string `json:"bind"`
+	DefaultRoute string `json:"default_route"`
+}
+
+// DefaultProxyTimeoutSeconds are the built-in data plane timeouts. All of them
+// stay well inside the Minecraft client's own roughly-30-second connection
+// timeout, so a player always sees an error message rather than a generic
+// failure.
+const (
+	DefaultHandshakeTimeoutSeconds      = 5
+	DefaultLoginStartTimeoutSeconds     = 5
+	DefaultBackendDialTimeoutSeconds    = 3
+	DefaultStatusExchangeTimeoutSeconds = 3
+)
+
+// DefaultProxyListeners is a single listener on the standard Minecraft port.
+func DefaultProxyListeners() []ProxyListener {
+	return []ProxyListener{{Bind: "0.0.0.0:25565"}}
+}
+
 // Default returns the built-in defaults.
 func Default() Config {
 	return Config{
@@ -74,6 +130,17 @@ func Default() Config {
 		},
 		Database: Database{Path: DefaultDBPath},
 		Log:      Log{Level: DefaultLogLevel},
+		Proxy: Proxy{
+			Listeners:                    DefaultProxyListeners(),
+			StatusVersionName:            "larxy",
+			UnmatchedMOTD:                "No server is configured for this address",
+			BackendDownMOTD:              "This server is currently unavailable",
+			AnswerUnmatchedStatus:        true,
+			HandshakeTimeoutSeconds:      DefaultHandshakeTimeoutSeconds,
+			LoginStartTimeoutSeconds:     DefaultLoginStartTimeoutSeconds,
+			BackendDialTimeoutSeconds:    DefaultBackendDialTimeoutSeconds,
+			StatusExchangeTimeoutSeconds: DefaultStatusExchangeTimeoutSeconds,
+		},
 	}
 }
 
@@ -166,6 +233,52 @@ func (c *Config) Validate() error {
 	if _, err := parseLevel(c.Log.Level); err != nil {
 		return err
 	}
+	return c.Proxy.validate()
+}
+
+// validate checks the data plane section. Route and listener structure is
+// checked here as well as in the router, so that a typo is reported against the
+// configuration key the operator actually wrote.
+func (p *Proxy) validate() error {
+	if len(p.Listeners) == 0 {
+		return fmt.Errorf("proxy.listeners must contain at least one listen address")
+	}
+	for i, ln := range p.Listeners {
+		if _, _, err := net.SplitHostPort(ln.Bind); err != nil {
+			return fmt.Errorf("proxy.listeners[%d].bind %q is not host:port: %w", i, ln.Bind, err)
+		}
+	}
+
+	// Building the table here means bad routes are rejected at startup, with the
+	// same rules the data plane will apply.
+	table, err := router.NewTable(p.Routes)
+	if err != nil {
+		return err
+	}
+
+	for i, ln := range p.Listeners {
+		if ln.DefaultRoute == "" {
+			continue
+		}
+		if _, ok := table.ByName(ln.DefaultRoute); !ok {
+			return fmt.Errorf("proxy.listeners[%d].default_route %q is not a configured route", i, ln.DefaultRoute)
+		}
+	}
+
+	timeouts := []struct {
+		name  string
+		value int
+	}{
+		{"proxy.handshake_timeout_seconds", p.HandshakeTimeoutSeconds},
+		{"proxy.login_start_timeout_seconds", p.LoginStartTimeoutSeconds},
+		{"proxy.backend_dial_timeout_seconds", p.BackendDialTimeoutSeconds},
+		{"proxy.status_exchange_timeout_seconds", p.StatusExchangeTimeoutSeconds},
+	}
+	for _, t := range timeouts {
+		if t.value < 0 {
+			return fmt.Errorf("%s must not be negative, got %d", t.name, t.value)
+		}
+	}
 	return nil
 }
 
@@ -183,6 +296,32 @@ func (c *Config) SlogLevel() slog.Level {
 // AbsDBPath resolves the database path against the process working directory.
 func (c *Config) AbsDBPath() (string, error) {
 	return filepath.Abs(c.Database.Path)
+}
+
+// DataPlaneTimeouts are the resolved data plane deadlines.
+type DataPlaneTimeouts struct {
+	Handshake      time.Duration
+	LoginStart     time.Duration
+	BackendDial    time.Duration
+	StatusExchange time.Duration
+}
+
+// DataPlaneTimeouts converts the configured seconds into durations, falling back
+// to the defaults for a zero value so that a hand-written config file can omit
+// any of them.
+func (c *Config) DataPlaneTimeouts() DataPlaneTimeouts {
+	seconds := func(v, fallback int) time.Duration {
+		if v <= 0 {
+			v = fallback
+		}
+		return time.Duration(v) * time.Second
+	}
+	return DataPlaneTimeouts{
+		Handshake:      seconds(c.Proxy.HandshakeTimeoutSeconds, DefaultHandshakeTimeoutSeconds),
+		LoginStart:     seconds(c.Proxy.LoginStartTimeoutSeconds, DefaultLoginStartTimeoutSeconds),
+		BackendDial:    seconds(c.Proxy.BackendDialTimeoutSeconds, DefaultBackendDialTimeoutSeconds),
+		StatusExchange: seconds(c.Proxy.StatusExchangeTimeoutSeconds, DefaultStatusExchangeTimeoutSeconds),
+	}
 }
 
 func parseLevel(s string) (slog.Level, error) {

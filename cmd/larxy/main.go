@@ -21,6 +21,8 @@ import (
 	"github.com/SeaMite43981045/larxy/internal/api"
 	"github.com/SeaMite43981045/larxy/internal/auth"
 	"github.com/SeaMite43981045/larxy/internal/config"
+	"github.com/SeaMite43981045/larxy/internal/proxy"
+	"github.com/SeaMite43981045/larxy/internal/router"
 	"github.com/SeaMite43981045/larxy/internal/store"
 )
 
@@ -103,12 +105,56 @@ func run() error {
 		return err
 	}
 
+	// The routing table is validated at startup, so a bad route fails the process
+	// rather than surfacing as a mysterious disconnect later.
+	routeTable, err := router.NewTable(cfg.Proxy.Routes)
+	if err != nil {
+		return err
+	}
+
+	listeners := make([]proxy.Listener, 0, len(cfg.Proxy.Listeners))
+	for _, l := range cfg.Proxy.Listeners {
+		listeners = append(listeners, proxy.Listener{Bind: l.Bind, DefaultRoute: l.DefaultRoute})
+	}
+
+	timeouts := cfg.DataPlaneTimeouts()
+	dataPlane, err := proxy.New(proxy.Options{
+		Routes:                routeTable,
+		Logger:                logger,
+		HandshakeTimeout:      timeouts.Handshake,
+		LoginStartTimeout:     timeouts.LoginStart,
+		BackendDialTimeout:    timeouts.BackendDial,
+		StatusExchangeTimeout: timeouts.StatusExchange,
+		StatusVersionName:     cfg.Proxy.StatusVersionName,
+		UnmatchedMOTD:         cfg.Proxy.UnmatchedMOTD,
+		BackendDownMOTD:       cfg.Proxy.BackendDownMOTD,
+		AnswerUnmatchedStatus: cfg.Proxy.AnswerUnmatchedStatus,
+	}, listeners)
+	if err != nil {
+		return err
+	}
+
+	// Listener addresses are reported as configured rather than as bound, because
+	// the panel is the place an operator checks what they asked for.
+	boundAddrs := make([]string, 0, len(listeners))
+	for _, l := range listeners {
+		boundAddrs = append(boundAddrs, l.Bind)
+	}
+
 	srv, err := api.New(api.Options{
 		Store:   st,
 		Config:  cfg,
 		Logger:  logger,
 		Version: version,
 		Commit:  commit,
+		DataPlane: func() api.DataPlaneStatus {
+			return api.DataPlaneStatus{
+				Enabled:           true,
+				Listeners:         boundAddrs,
+				ActiveConnections: dataPlane.ActiveConnections(),
+				Routes:            len(routeTable.Routes()),
+			}
+		},
 	})
 	if err != nil {
 		return err
@@ -130,6 +176,11 @@ func run() error {
 	serveErr := make(chan error, 1)
 	go func() { serveErr <- httpSrv.ListenAndServe() }()
 
+	// The data plane runs under the same context, so a shutdown signal drains
+	// both halves together.
+	dataPlaneErr := make(chan error, 1)
+	go func() { dataPlaneErr <- dataPlane.Start(ctx) }()
+
 	logger.Info("panel listening",
 		"address", cfg.Panel.Bind,
 		"url", "http://"+cfg.Panel.Bind+"/",
@@ -138,7 +189,9 @@ func run() error {
 	if !srv.DashboardBuilt() {
 		logger.Warn("the embedded dashboard is the committed placeholder; run `pnpm install && pnpm build` in web/ and rebuild to get the real panel")
 	}
-	logger.Info("note: the Minecraft data plane (proxy listeners and routes) arrives with milestone M1; this build serves the control plane only")
+	if len(cfg.Proxy.Routes) == 0 {
+		logger.Warn("no proxy routes are configured; every player connection will be refused until routes exist")
+	}
 
 	select {
 	case err := <-serveErr:
@@ -146,12 +199,25 @@ func run() error {
 			return fmt.Errorf("panel server: %w", err)
 		}
 		return nil
+
+	case err := <-dataPlaneErr:
+		if err != nil {
+			return fmt.Errorf("minecraft data plane: %w", err)
+		}
+		return nil
+
 	case <-ctx.Done():
 		logger.Info("shutdown signal received, draining connections")
+
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
 		if err := httpSrv.Shutdown(shutdownCtx); err != nil {
 			return fmt.Errorf("graceful shutdown: %w", err)
+		}
+		// The data plane stops accepting immediately and returns once in-flight
+		// sessions finish, so players are not cut off mid-game by an upgrade.
+		if err := <-dataPlaneErr; err != nil {
+			return fmt.Errorf("minecraft data plane shutdown: %w", err)
 		}
 		return nil
 	}

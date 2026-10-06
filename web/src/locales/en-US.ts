@@ -46,10 +46,16 @@ const enUS: typeof zhCN = {
     databasePath: 'Database',
     dashboardBuilt: 'Dashboard built',
     dataPlane: 'Data plane',
+    dataPlaneEnabled: 'Enabled',
     dataPlaneDisabled: 'Not enabled',
-    dataPlaneNotice: 'Minecraft proxying is not enabled yet',
-    dataPlaneNoticeBody:
-      'Milestone M0 ships the control plane only. Hostname routing, backend pools, player listings and statistics arrive in M1–M4.',
+    dataPlaneOffTitle: 'The data plane is not enabled',
+    dataPlaneOffBody: 'This build serves the control plane only, with no Minecraft listener.',
+    dataPlaneOnTitle: 'Hostname routing is live',
+    dataPlaneOnBody:
+      'Backend pools, player listings, live statistics and real-IP forwarding arrive in M2–M4.',
+    listeners: 'Listening on',
+    activeConnections: 'Active connections',
+    routes: 'Routes',
     placeholderTitle: 'The embedded dashboard is a placeholder',
     placeholderBody:
       'Run pnpm install && pnpm build inside web/, then rebuild, to get the real panel.',

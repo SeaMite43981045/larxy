@@ -42,10 +42,15 @@ export default {
     databasePath: '数据库',
     dashboardBuilt: '面板已构建',
     dataPlane: '数据面',
+    dataPlaneEnabled: '已启用',
     dataPlaneDisabled: '未启用',
-    dataPlaneNotice: 'Minecraft 转发尚未启用',
-    dataPlaneNoticeBody:
-      '当前里程碑 M0 只提供控制面。按域名路由、后端池、玩家列表与统计将在 M1–M4 加入。',
+    dataPlaneOffTitle: '数据面未启用',
+    dataPlaneOffBody: '当前构建只提供控制面，没有 Minecraft 监听器。',
+    dataPlaneOnTitle: '按域名路由已生效',
+    dataPlaneOnBody: '后端池管理、玩家列表、实时统计与真实 IP 透传将在 M2–M4 加入。',
+    listeners: '监听地址',
+    activeConnections: '活动连接',
+    routes: '路由数',
     placeholderTitle: '内置面板是占位页',
     placeholderBody:
       '在 web/ 目录执行 pnpm install && pnpm build，然后重新编译，即可得到真正的面板。',

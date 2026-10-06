@@ -1,0 +1,29 @@
+{
+  "panel": {
+    "bind": "127.0.0.1:23065"
+  },
+  "database": {
+    "path": "data/larxy.db"
+  },
+  "log": {
+    "level": "debug"
+  },
+  "proxy": {
+    "listeners": [
+      {
+        "bind": "127.0.0.1:25565"
+      }
+    ],
+    "routes": [
+      {
+        "name": "paper",
+        "hosts": ["mc.larxy.test"],
+        "backends": [{ "address": "127.0.0.1:25566" }]
+      }
+    ],
+    "status_version_name": "larxy",
+    "unmatched_motd": "No larxy route for this address",
+    "backend_down_motd": "This backend is currently unavailable",
+    "answer_unmatched_status": true
+  }
+}

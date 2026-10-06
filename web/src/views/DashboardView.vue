@@ -97,9 +97,25 @@ function formatUptime(seconds: number): string {
             </n-tag>
           </n-descriptions-item>
           <n-descriptions-item :label="t('dashboard.dataPlane')">
-            <n-tag size="small" :type="status.data_plane_enabled ? 'success' : 'default'">
-              {{ status.data_plane_enabled ? t('common.yes') : t('dashboard.dataPlaneDisabled') }}
+            <n-tag size="small" :type="status.data_plane.enabled ? 'success' : 'default'">
+              {{
+                status.data_plane.enabled
+                  ? t('dashboard.dataPlaneEnabled')
+                  : t('dashboard.dataPlaneDisabled')
+              }}
             </n-tag>
+          </n-descriptions-item>
+          <n-descriptions-item v-if="status.data_plane.enabled" :label="t('dashboard.listeners')">
+            {{ status.data_plane.listeners.join(', ') || '—' }}
+          </n-descriptions-item>
+          <n-descriptions-item v-if="status.data_plane.enabled" :label="t('dashboard.routes')">
+            {{ status.data_plane.routes }}
+          </n-descriptions-item>
+          <n-descriptions-item
+            v-if="status.data_plane.enabled"
+            :label="t('dashboard.activeConnections')"
+          >
+            {{ status.data_plane.active_connections }}
           </n-descriptions-item>
         </n-descriptions>
       </n-spin>
@@ -111,10 +127,16 @@ function formatUptime(seconds: number): string {
       {{ t('dashboard.placeholderBody') }}
     </n-alert>
 
-    <n-alert v-if="status && !status.data_plane_enabled" type="info" :show-icon="true">
-      <n-text strong>{{ t('dashboard.dataPlaneNotice') }}</n-text>
+    <n-alert v-if="status && !status.data_plane.enabled" type="warning" :show-icon="true">
+      <n-text strong>{{ t('dashboard.dataPlaneOffTitle') }}</n-text>
       <br />
-      {{ t('dashboard.dataPlaneNoticeBody') }}
+      {{ t('dashboard.dataPlaneOffBody') }}
+    </n-alert>
+
+    <n-alert v-else-if="status" type="info" :show-icon="true">
+      <n-text strong>{{ t('dashboard.dataPlaneOnTitle') }}</n-text>
+      <br />
+      {{ t('dashboard.dataPlaneOnBody') }}
     </n-alert>
   </n-space>
 </template>

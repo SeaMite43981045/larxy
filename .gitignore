@@ -12,7 +12,7 @@
 !/internal/web/dist/.gitkeep
 
 # Node / frontend
-web/node_modules/
+node_modules/
 web/dist/
 web/src/auto-imports.d.ts
 web/src/components.d.ts
@@ -33,8 +33,15 @@ larxy.json
 # downloaded for reading. Not ours, never commit.
 /_research/
 
+# A real Paper server used to verify the proxy end to end. Hundreds of megabytes
+# of third-party jars and generated world data; reproducible from
+# testserver/README.md, so it is never committed.
+/testserver/
+
 # Editor / OS
 .vscode/
 .idea/
 Thumbs.db
 desktop.ini
+# Editor and tooling backup files, e.g. the "larxy.exe~" a Windows build can leave.
+*~

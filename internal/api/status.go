@@ -33,21 +33,29 @@ type statusDatabase struct {
 	Path string `json:"path"`
 }
 
+// DataPlaneStatus is what the panel reports about the Minecraft data plane.
+//
+// It is supplied by the caller rather than derived here, so the API package
+// stays independent of the proxy package.
+type DataPlaneStatus struct {
+	Enabled           bool     `json:"enabled"`
+	Listeners         []string `json:"listeners"`
+	ActiveConnections int64    `json:"active_connections"`
+	Routes            int      `json:"routes"`
+}
+
 type statusResponse struct {
-	Version        string         `json:"version"`
-	Commit         string         `json:"commit"`
-	GoVersion      string         `json:"go_version"`
-	OS             string         `json:"os"`
-	Arch           string         `json:"arch"`
-	StartedAt      string         `json:"started_at"`
-	UptimeSeconds  int64          `json:"uptime_seconds"`
-	Panel          statusEndpoint `json:"panel"`
-	Database       statusDatabase `json:"database"`
-	DashboardBuilt bool           `json:"dashboard_built"`
-	// DataPlaneEnabled is false until the Minecraft listener lands in M1. The
-	// dashboard shows it so that "the panel works but nothing proxies yet" is
-	// never a mystery.
-	DataPlaneEnabled bool `json:"data_plane_enabled"`
+	Version        string          `json:"version"`
+	Commit         string          `json:"commit"`
+	GoVersion      string          `json:"go_version"`
+	OS             string          `json:"os"`
+	Arch           string          `json:"arch"`
+	StartedAt      string          `json:"started_at"`
+	UptimeSeconds  int64           `json:"uptime_seconds"`
+	Panel          statusEndpoint  `json:"panel"`
+	Database       statusDatabase  `json:"database"`
+	DashboardBuilt bool            `json:"dashboard_built"`
+	DataPlane      DataPlaneStatus `json:"data_plane"`
 }
 
 func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
@@ -65,9 +73,9 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 			ClientIP: s.clientIP(r),
 			Trusted:  s.peerIsTrusted(r),
 		},
-		Database:         statusDatabase{Path: s.store.Path()},
-		DashboardBuilt:   s.dashboardBuilt,
-		DataPlaneEnabled: false,
+		Database:       statusDatabase{Path: s.store.Path()},
+		DashboardBuilt: s.dashboardBuilt,
+		DataPlane:      s.dataPlane(),
 	})
 }
 

@@ -10,6 +10,13 @@ export interface LoginResponse {
   expires_at: string
 }
 
+export interface DataPlaneStatus {
+  enabled: boolean
+  listeners: string[]
+  active_connections: number
+  routes: number
+}
+
 export interface StatusResponse {
   version: string
   commit: string
@@ -28,7 +35,7 @@ export interface StatusResponse {
     path: string
   }
   dashboard_built: boolean
-  data_plane_enabled: boolean
+  data_plane: DataPlaneStatus
 }
 
 /** ApiError carries the HTTP status so callers can distinguish 401 from a fault. */

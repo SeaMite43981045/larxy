@@ -32,6 +32,10 @@ type Options struct {
 	Started time.Time
 	// Now is injectable for tests. nil means time.Now.
 	Now func() time.Time
+	// DataPlane reports the Minecraft data plane's state. nil means the data
+	// plane is not running, which is the honest answer for a control-plane-only
+	// build.
+	DataPlane func() DataPlaneStatus
 }
 
 // Server is the panel's HTTP control plane.
@@ -49,6 +53,7 @@ type Server struct {
 	sessionTTL     time.Duration
 	loginLimiter   *loginLimiter
 	dashboardBuilt bool
+	dataPlaneState func() DataPlaneStatus
 
 	mux     *http.ServeMux
 	handler http.Handler
@@ -84,7 +89,11 @@ func New(opts Options) (*Server, error) {
 		sessionTTL:     opts.Config.SessionTTL(),
 		loginLimiter:   newLoginLimiter(loginAttemptLimit, loginAttemptWindow),
 		dashboardBuilt: web.Built(),
+		dataPlaneState: opts.DataPlane,
 		mux:            http.NewServeMux(),
+	}
+	if s.dataPlaneState == nil {
+		s.dataPlaneState = func() DataPlaneStatus { return DataPlaneStatus{} }
 	}
 	s.routes()
 
@@ -123,6 +132,9 @@ func (s *Server) Handler() http.Handler { return s.handler }
 // DashboardBuilt reports whether the embedded assets are a real frontend build
 // rather than the committed placeholder.
 func (s *Server) DashboardBuilt() bool { return s.dashboardBuilt }
+
+// dataPlane reports the Minecraft data plane's state for the status endpoint.
+func (s *Server) dataPlane() DataPlaneStatus { return s.dataPlaneState() }
 
 func (s *Server) now() time.Time {
 	if s.nowFn != nil {
