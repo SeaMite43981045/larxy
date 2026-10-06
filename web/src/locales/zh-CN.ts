@@ -58,7 +58,6 @@ export default {
     activeConnections: '活动连接',
     bytesOut: '出站',
     bytesDown: '入站',
-    trafficPending: '流量趋势需要历史采样，将在 M4 落地。',
     instanceHealth: '实例健康',
     healthUnknown: '尚未探测',
     healthSummary: '{healthy} / {known} 正常',
@@ -69,6 +68,8 @@ export default {
     loadFailed: '读取状态失败',
   },
   instances: {
+    notInRotation: "已停用 · 不在轮换中",
+    weightHint: "相对份额：权重 2 的实例会拿到权重 1 的两倍连接。要把某个后端移出轮换请用「启用」，而不是把权重设为 0。",
     title: '实例管理',
     crumb: '后端 Minecraft 服务器',
     searchPlaceholder: '搜索实例…',
@@ -136,6 +137,8 @@ export default {
     loadFailed: '读取实例失败',
   },
   routes: {
+    noCapacity: "这些路由当前没有可用实例：{routes}。玩家会看到「后端不可用」，即使后端本身是活的——因为实例被「停用」了，而停用的实例不在轮换中。",
+    noCapacityHint: "去「实例管理」把对应实例的「启用」打开，或改掉路由指向的实例。",
     accessTitle: "访问规则",
     accessHint: "一行一条。允许列表优先于拒绝列表（两个列表都有的条目会被放行），而且本路由的规则只能收紧全局规则——两层都要放行。拒绝的客户端会看到面板的「拒绝提示」，请求不会被转发到后端。",
     allowIPs: "允许的 IP / CIDR",
@@ -147,7 +150,6 @@ export default {
     rulesCount: "{n} 条规则",
     title: '路由管理',
     crumb: '域名 → 实例',
-    pending: '尚未设计：按路由查看实时连接明细。历史会话查询依赖会话落库，属于 M4。',
     newRoute: '新建路由',
     editRoute: '编辑路由',
     hotReloadHint: '改动保存后立即生效，无需重启。',
@@ -276,6 +278,5 @@ export default {
     accountInfo: '当前账号',
     roleIs: '角色',
     permissionsAre: '权限',
-    pending: '尚未设计：API Token、采样与保留策略。',
   },
 }

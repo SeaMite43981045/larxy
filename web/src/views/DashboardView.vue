@@ -6,7 +6,16 @@ import TrafficChart from '../components/TrafficChart.vue'
 import { NAlert, NButton, NSpace } from 'naive-ui'
 import { CircleAlert, CircleCheck, RefreshCw } from '@lucide/vue'
 
-import { fetchInstances, fetchOverview, fetchRoutes, type InstanceView, type Overview, type RouteView } from '../api/client'
+import {
+  fetchDiagnostics,
+  fetchInstances,
+  fetchOverview,
+  fetchRoutes,
+  type Finding,
+  type InstanceView,
+  type Overview,
+  type RouteView,
+} from '../api/client'
 
 const { t } = useI18n()
 
@@ -15,16 +24,25 @@ const instances = ref<InstanceView[]>([])
 const routes = ref<RouteView[]>([])
 const loading = ref(false)
 const errorMessage = ref('')
+// The self-check results. They are the dashboard's own honesty: several ways of
+// being misconfigured produce a dashboard that looks perfectly well.
+const findings = ref<Finding[]>([])
 
 let timer: number | undefined
 
 async function load(): Promise<void> {
   loading.value = true
   try {
-    const [o, i, r] = await Promise.all([fetchOverview(), fetchInstances(), fetchRoutes()])
+    const [o, i, r, d] = await Promise.all([
+      fetchOverview(),
+      fetchInstances(),
+      fetchRoutes(),
+      fetchDiagnostics(),
+    ])
     overview.value = o
     instances.value = i
     routes.value = r
+    findings.value = d.findings
     errorMessage.value = ''
   } catch (error) {
     errorMessage.value = error instanceof Error ? error.message : String(error)
@@ -43,6 +61,11 @@ onMounted(() => {
 onBeforeUnmount(() => {
   if (timer !== undefined) window.clearInterval(timer)
 })
+
+/** Naive-ui's alert types, which are close enough to the severities to map. */
+function findingType(severity: Finding['severity']): 'error' | 'warning' | 'info' {
+  return severity
+}
 
 function formatBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`
@@ -196,11 +219,24 @@ function healthLabel(instance: InstanceView): string {
       </div>
     </div>
 
-    <!-- Stated rather than drawn: a chart would need historical sampling, and
-         inventing a curve would be worse than saying so. -->
-    <n-alert type="info" :show-icon="true" :bordered="true">
+    <!--
+      The configuration self-check. It sits here rather than on a page of its own
+      because these are the things that make the rest of this screen misleading: a
+      route with no usable instance, a backend that cannot speak its forwarding
+      mode, a listener nothing outside this machine can reach.
+    -->
+    <n-alert
+      v-for="finding in findings"
+      :key="finding.code + finding.route + finding.instance"
+      :type="findingType(finding.severity)"
+      :show-icon="true"
+      :bordered="true"
+    >
       <template #icon><CircleAlert :size="16" :stroke-width="2" /></template>
-      {{ t('dashboard.trafficPending') }}
+      <div>{{ finding.message }}</div>
+      <div v-if="finding.advice" class="faint" style="font-size: 11.5px; margin-top: 4px">
+        {{ finding.advice }}
+      </div>
     </n-alert>
   </n-space>
 </template>

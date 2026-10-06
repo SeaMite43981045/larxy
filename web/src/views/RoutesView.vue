@@ -174,6 +174,16 @@ async function remove(route: RouteView): Promise<void> {
 }
 
 /** How many access rules a route has, for the list marker. */
+// Routes that name instances but have none able to serve.
+//
+// This is the state that produced "This server is currently unavailable" for
+// every player while the instance page showed a healthy backend: the instance was
+// disabled, and a disabled instance is not in rotation regardless of how alive it
+// is. Saying it here means it is visible where an operator looks next.
+const routesWithoutCapacity = computed(() =>
+  routes.value.filter((route) => route.enabled_instances === 0),
+)
+
 function ruleCount(route: RouteView): number {
   const access = route.access
   if (!access) return 0
@@ -202,9 +212,19 @@ function canEdit(route: RouteView): boolean {
         {{ errorMessage }}
       </n-alert>
 
-      <n-alert type="info" :show-icon="true" :bordered="true">
+      <n-alert
+        v-if="routesWithoutCapacity.length"
+        type="warning"
+        :show-icon="true"
+        :bordered="true"
+      >
         <template #icon><CircleAlert :size="16" :stroke-width="2" /></template>
-        <div>{{ t('routes.pending') }}</div>
+        <div>
+          {{ t('routes.noCapacity', { routes: routesWithoutCapacity.map((r) => r.name).join(', ') }) }}
+        </div>
+        <div class="faint" style="font-size: 11.5px; margin-top: 4px">
+          {{ t('routes.noCapacityHint') }}
+        </div>
       </n-alert>
 
       <div class="toolbar">

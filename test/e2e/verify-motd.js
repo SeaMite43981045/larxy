@@ -37,7 +37,7 @@ const USER = process.env.LARXY_USER || 'admin'
 const PASS = process.env.LARXY_PASS
 const PROXY_PORT = Number(process.env.LARXY_PORT || 25565)
 const VERSION = process.env.LARXY_MC_VERSION || '26.1'
-const BACKEND = process.env.LARXY_BACKEND || '127.0.0.1:25566'
+const BACKEND = process.env.LARXY_BACKEND || '127.0.0.1:25568'
 
 const INSTANCE = 'e2e-motd'
 const ROUTE = 'e2e-motd-route'

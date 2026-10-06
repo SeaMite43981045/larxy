@@ -62,7 +62,6 @@ const enUS: typeof zhCN = {
     activeConnections: 'Active connections',
     bytesOut: 'Outbound',
     bytesDown: 'Inbound',
-    trafficPending: 'A traffic chart needs historical sampling, which arrives in M4.',
     instanceHealth: 'Instance health',
     healthUnknown: 'Not probed yet',
     healthSummary: '{healthy} / {known} up',
@@ -73,6 +72,8 @@ const enUS: typeof zhCN = {
     loadFailed: 'Failed to load status',
   },
   instances: {
+    notInRotation: "Disabled · not in rotation",
+    weightHint: "A relative share: an instance weighted 2 takes twice the connections of one weighted 1. To take a backend out of rotation use the enabled switch, not a zero weight.",
     title: 'Instances',
     crumb: 'backend Minecraft servers',
     searchPlaceholder: 'Search instances…',
@@ -142,6 +143,8 @@ const enUS: typeof zhCN = {
     loadFailed: 'Failed to load instances',
   },
   routes: {
+    noCapacity: "These routes have no usable instance right now: {routes}. Players see \"backend unavailable\" even though the backend itself is alive — the instance is disabled, and a disabled instance is not in rotation.",
+    noCapacityHint: "Open the instance page and enable the instance, or point the route at a different one.",
     accessTitle: "Access rules",
     accessHint: "One per line. The allow list wins over the deny list, so an entry on both is allowed — and a route can only narrow the global rules: both layers have to admit a connection. A refused client is shown the denial message instead of being forwarded.",
     allowIPs: "Allowed IPs / CIDRs",
@@ -153,8 +156,6 @@ const enUS: typeof zhCN = {
     rulesCount: "{n} rules",
     title: 'Routes',
     crumb: 'hostname → instance',
-    pending:
-      'Not designed yet: per-route connection detail. Historical session search needs sessions to be persisted, which is M4.',
     newRoute: 'New route',
     editRoute: 'Edit route',
     hotReloadHint: 'Changes take effect immediately, with no restart.',
@@ -290,7 +291,6 @@ const enUS: typeof zhCN = {
     accountInfo: 'Signed in as',
     roleIs: 'Role',
     permissionsAre: 'Permissions',
-    pending: 'Not designed yet: API tokens, sampling and retention.',
   },
 }
 

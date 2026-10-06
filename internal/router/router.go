@@ -151,6 +151,33 @@ func (r *Route) HasNameRules() bool {
 	return r.rules.HasNameRules()
 }
 
+// LBPolicy is how a route chooses among its instances.
+type LBPolicy string
+
+const (
+	// LBRoundRobin spreads connections in proportion to each instance's weight.
+	// It is the only policy, and the empty string means it: a route that says
+	// nothing gets the sensible behaviour rather than an error.
+	LBRoundRobin LBPolicy = "round_robin"
+)
+
+// LBPolicy resolves the route's policy, treating empty as the default.
+func (r *Route) LBPolicy() LBPolicy {
+	if r.LB == "" {
+		return LBRoundRobin
+	}
+	return LBPolicy(r.LB)
+}
+
+// Valid reports whether larxy knows this policy.
+//
+// A policy that is stored but not implemented is worse than a rejected one: the
+// operator believes they configured least-connections and gets round-robin, with
+// nothing anywhere saying so.
+func (p LBPolicy) Valid() bool {
+	return p == LBRoundRobin
+}
+
 // wildcard is a pre-parsed "*.example.com" suffix rule.
 type wildcard struct {
 	suffix string // ".example.com"
@@ -214,6 +241,10 @@ func NewTable(instances []Instance, routes []Route) (*Table, error) {
 		if inst.Weight < 0 {
 			return nil, fmt.Errorf("router: instance %q weight must not be negative", inst.Name)
 		}
+		if inst.Weight > MaxInstanceWeight {
+			return nil, fmt.Errorf("router: instance %q weight %d is above the maximum of %d",
+				inst.Name, inst.Weight, MaxInstanceWeight)
+		}
 		if inst.Forwarding == "" {
 			inst.Forwarding = ForwardNone
 		}
@@ -256,6 +287,10 @@ func NewTable(instances []Instance, routes []Route) (*Table, error) {
 		}
 		if _, dup := t.byName[r.Name]; dup {
 			return nil, fmt.Errorf("router: duplicate route name %q", r.Name)
+		}
+		if !r.LBPolicy().Valid() {
+			return nil, fmt.Errorf("router: route %q has unknown load balancing policy %q",
+				r.Name, r.LB)
 		}
 		if len(r.Instances) == 0 {
 			return nil, fmt.Errorf("router: route %q has no instances", r.Name)
@@ -428,6 +463,56 @@ func (t *Table) PickHealthy(r *Route, keep func(*Instance) bool) (*Instance, boo
 	if counter == nil {
 		return candidates[0], true
 	}
-	n := counter.Add(1) - 1
-	return candidates[int(n%uint64(len(candidates)))], true
+	return weightedPick(candidates, counter.Add(1)-1), true
+}
+
+// MaxInstanceWeight bounds an instance's weight.
+//
+// Selection walks the candidates accumulating their weights, so the bound keeps
+// the arithmetic small and stops a typo like 100000 from making one instance take
+// every connection on a route that was meant to share them.
+const MaxInstanceWeight = 1000
+
+// effectiveWeight is the weight selection uses.
+//
+// A weight below one counts as one rather than as an exclusion. Taking a backend
+// out of rotation is what the enabled switch is for; a second way to do it would
+// mean a route that appears to have capacity while quietly receiving nothing.
+func effectiveWeight(in *Instance) int {
+	if in.Weight < 1 {
+		return 1
+	}
+	return in.Weight
+}
+
+// weightedPick returns the instance holding the nth slot of a weighted rotation.
+//
+// Over a full turn each instance receives exactly its share. The spread within a
+// turn is not the smoothest possible — weights 1 and 3 give A B B B, so the
+// heavier instance takes three consecutive connections rather than being
+// interleaved. For routing players that is the right trade: the totals are exact
+// and there is no per-route state to rebuild every time the healthy set changes.
+//
+// When every weight is equal this is plain round-robin, which is what a route that
+// never touched the field gets.
+func weightedPick(candidates []*Instance, n uint64) *Instance {
+	total := 0
+	for _, in := range candidates {
+		total += effectiveWeight(in)
+	}
+	if total <= 0 {
+		return candidates[0]
+	}
+
+	// Walk the cumulative weights: the instance whose span contains the position
+	// owns this turn.
+	position := int(n % uint64(total))
+	for _, in := range candidates {
+		position -= effectiveWeight(in)
+		if position < 0 {
+			return in
+		}
+	}
+	// Unreachable: the position is below the sum of the weights.
+	return candidates[len(candidates)-1]
 }

@@ -332,6 +332,27 @@ export const updateRoute = (name: string, body: RouteWrite): Promise<{ routes: R
 export const deleteRoute = (name: string): Promise<{ routes: RouteView[] }> =>
   request(`/api/routes/${encodeURIComponent(name)}`, { method: 'DELETE' })
 
+// ---- the configuration self-check -------------------------------------------
+
+/** One thing the self-check wants the operator to know about. */
+export interface Finding {
+  severity: 'error' | 'warning' | 'info'
+  /** A stable identifier, so the panel can key on it rather than on the prose. */
+  code: string
+  message: string
+  advice?: string
+  route?: string
+  instance?: string
+}
+
+export interface DiagnosticsPayload {
+  findings: Finding[]
+  checked_at: string
+}
+
+export const fetchDiagnostics = (): Promise<DiagnosticsPayload> =>
+  request('/api/diagnostics')
+
 // ---- sampled history --------------------------------------------------------
 
 /**

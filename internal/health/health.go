@@ -115,10 +115,21 @@ func (c *Checker) probeAll(ctx context.Context) {
 	}
 	instances := c.instances()
 
-	// Drop results for instances that no longer exist, so a removed backend does
-	// not linger in the panel as a stale row.
+	// Only enabled instances are probed, and only they keep a result.
+	//
+	// Probing a disabled one produced the worst kind of panel: a green dot, a version
+	// and a player count for a backend that routing skips entirely. An operator
+	// looking at "healthy" while every player is told there is no backend has been
+	// misled by their own dashboard. A disabled instance is not a backend that is
+	// down; it is one that is not in rotation, and the panel now says exactly that.
+	//
+	// Pruning the result at the same time means a backend that is disabled stops
+	// showing a stale latency figure as well.
 	live := make(map[string]struct{}, len(instances))
 	for _, in := range instances {
+		if !in.IsEnabled() {
+			continue
+		}
 		live[in.Name] = struct{}{}
 	}
 	c.mu.Lock()
@@ -133,6 +144,9 @@ func (c *Checker) probeAll(ctx context.Context) {
 	var wg sync.WaitGroup
 
 	for _, in := range instances {
+		if !in.IsEnabled() {
+			continue
+		}
 		wg.Add(1)
 		go func(in *router.Instance) {
 			defer wg.Done()

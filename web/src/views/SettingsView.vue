@@ -1,8 +1,8 @@
 <script setup lang="ts">
 import { computed, reactive, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { NAlert, NButton, NInput, NSpace, NTag, useMessage } from 'naive-ui'
-import { CircleAlert, KeyRound } from '@lucide/vue'
+import { NButton, NInput, NSpace, NTag, useMessage } from 'naive-ui'
+import { KeyRound } from '@lucide/vue'
 
 import { changeOwnPassword } from '../api/client'
 import { useAuthStore } from '../stores/auth'
@@ -56,10 +56,6 @@ async function submit(): Promise<void> {
 
 <template>
   <n-space vertical :size="16">
-    <n-alert type="info" :show-icon="true" :bordered="true">
-      <template #icon><CircleAlert :size="16" :stroke-width="2" /></template>
-      {{ t('settings.pending') }}
-    </n-alert>
 
     <div class="grid2">
       <div class="card">

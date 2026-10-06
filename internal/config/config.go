@@ -40,9 +40,13 @@ type Panel struct {
 	// behind a TLS-terminating reverse proxy.
 	Bind string `json:"bind"`
 
-	// TrustedProxies lists CIDRs whose forwarding headers (X-Forwarded-For,
-	// X-Forwarded-Proto, X-Forwarded-Host) are honoured. Headers from any other
-	// peer are ignored, so a client cannot spoof its own address or scheme.
+	// TrustedProxies lists CIDRs whose forwarding headers are honoured.
+	//
+	// Two are read: X-Forwarded-For decides the client address, and
+	// X-Forwarded-Proto decides whether the session cookie is marked Secure. Headers
+	// from any other peer are ignored, so a client cannot spoof either. The reverse
+	// proxy must also preserve the original Host, which is a separate setting on its
+	// side — see docs/nginx-example.conf.
 	TrustedProxies []string `json:"trusted_proxies"`
 
 	// PublicURLs are extra browser origins accepted by the CSRF check, e.g.

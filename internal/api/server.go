@@ -180,6 +180,10 @@ func (s *Server) routes() {
 	// see the dashboard is allowed to see what it looked like before.
 	s.mux.HandleFunc("GET /api/metrics",
 		s.requireAuth(s.requirePermission(rbac.DashboardView, s.handleMetrics)))
+	// The configuration self-check, under the dashboard permission: it is what the
+	// dashboard needs in order to say whether what it is showing can work.
+	s.mux.HandleFunc("GET /api/diagnostics",
+		s.requireAuth(s.requirePermission(rbac.DashboardView, s.handleDiagnostics)))
 
 	// Configuration writes. Being non-GET, they are already covered by the
 	// cross-origin protection middleware; the session check runs first so an

@@ -49,7 +49,7 @@ was made once already.
    online-mode=false
    enforce-secure-profile=false   # required: offline clients have no Mojang chat key
    server-ip=127.0.0.1
-   server-port=25566
+   server-port=25568
    level-type=minecraft:flat      # a flat world starts in seconds
    view-distance=4
    ```
@@ -58,7 +58,7 @@ was made once already.
    written inline):
 
    ```powershell
-   $javaArgs = @('-Xms512M','-Xmx1G','-Ddisable.watchdog=true','-jar','paper.jar','--nogui')
+   $javaArgs = @('-Xms512M','-Xmx1G','-Ddisable.watchdog=true','-jar','paper.jar','--nogui','--port','25568')
    & java @javaArgs
    ```
 
@@ -77,7 +77,19 @@ was made once already.
    `larxy-test-config.json` listens on 25565, routes `mc.larxy.test` to
    `127.0.0.1:25566`, and doubles as a worked example of the config file format.
 
-3. **This harness:**
+3. **The fixture runs on its own port.** The suites default to **25568** because their
+assertions are about *this* backend's MOTD and version. Point them at a port a real
+server also uses and a run silently tests against whatever is there: the failure
+then looks like a proxy bug and is not one. That happened once, when a live server
+on 25566 made two suites fail for no reason.
+
+`--port` overrides `server-port`, so a Paper installed on the standard port does not
+have to be edited.
+
+`LARXY_BACKEND` and `LARXY_BACKEND_MOTD` override what the suites expect, which is
+what makes running them against a different backend possible at all.
+
+**This harness:**
 
    ```powershell
    cd test\e2e

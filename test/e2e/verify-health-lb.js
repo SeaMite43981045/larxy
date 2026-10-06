@@ -34,7 +34,7 @@ const PASS = process.env.LARXY_PASS
 const PROXY_PORT = Number(process.env.LARXY_PORT || 25565)
 const VERSION = process.env.LARXY_MC_VERSION || '26.1'
 
-const BACKEND = process.env.LARXY_BACKEND || '127.0.0.1:25566'
+const BACKEND = process.env.LARXY_BACKEND || '127.0.0.1:25568'
 const BACKEND_MOTD = process.env.LARXY_BACKEND_MOTD || 'larxy M1 test backend'
 const DOWN_MOTD = process.env.LARXY_DOWN_MOTD || 'This backend is currently unavailable'
 

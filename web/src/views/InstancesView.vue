@@ -259,11 +259,15 @@ function formatDuration(seconds: number): string {
 }
 
 function healthClass(instance: InstanceView): string {
+  // Disabled first: the probe does not touch a paused instance, so there is no
+  // health to report and "never probed" would be a confusing way to say so.
+  if (!instance.enabled) return 'pill'
   if (!instance.health.known) return 'pill warn'
   return instance.health.healthy ? 'pill ok' : 'pill bad'
 }
 
 function healthLabel(instance: InstanceView): string {
+  if (!instance.enabled) return t('instances.notInRotation')
   if (!instance.health.known) return t('instances.healthUnknown')
   if (instance.health.healthy) return t('instances.healthKnown')
   return t('instances.healthDown')
@@ -427,7 +431,19 @@ function forwardingNote(mode: string): string {
             </label>
             <label>
               {{ t('instances.weight') }}
-              <n-input-number v-model:value="draft.weight" size="small" :min="0" :disabled="!canWrite" />
+              <!--
+                1 to 1000, matching what the router accepts. A weight below one
+                counts as one there, so offering 0 here would be offering a value
+                that means something other than it says.
+              -->
+              <n-input-number
+                v-model:value="draft.weight"
+                size="small"
+                :min="1"
+                :max="1000"
+                :disabled="!canWrite"
+              />
+              <span class="faint" style="font-size: 11px">{{ t('instances.weightHint') }}</span>
             </label>
             <label class="inline">
               <n-checkbox v-model:checked="draft.enabled" :disabled="!canWrite">

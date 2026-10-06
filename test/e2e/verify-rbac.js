@@ -256,6 +256,39 @@ async function main() {
   const adminMetrics = await admin.call('GET', '/api/metrics?range=1h')
   check('an unrestricted account may read it too', adminMetrics.status, 200)
 
+  console.log('\n== the self-check is filtered by the same scope ==')
+  // A finding names what is wrong with a backend, so one about an instance outside
+  // the scope would leak both its existence and its state.
+  //
+  // The admin is waited for first: asserting only that the scoped account sees
+  // nothing would pass just as well if the check had produced nothing at all.
+  let adminFindings = []
+  for (let i = 0; i < 40; i++) {
+    const res = await admin.call('GET', '/api/diagnostics')
+    adminFindings = res.body?.findings ?? []
+    if (adminFindings.some((f) => f.instance === OUT_OF_SCOPE)) break
+    await new Promise((r) => setTimeout(r, 500))
+  }
+  checkThat(
+    'the admin sees a finding about the out-of-scope instance',
+    adminFindings.some((f) => f.instance === OUT_OF_SCOPE),
+    adminFindings.filter((f) => f.instance),
+  )
+
+  const scopedDiag = await scoped.call('GET', '/api/diagnostics')
+  check('the scoped account may read the self-check', scopedDiag.status, 200)
+  const scopedFindings = scopedDiag.body?.findings ?? []
+  checkThat(
+    'it sees no finding about the out-of-scope instance',
+    !scopedFindings.some((f) => f.instance === OUT_OF_SCOPE),
+    scopedFindings.filter((f) => f.instance),
+  )
+  checkThat(
+    'and no finding that names a route it cannot see',
+    !scopedFindings.some((f) => f.route === 'e2e-good-route'),
+    scopedFindings.filter((f) => f.route),
+  )
+
   console.log('\n== an unknown permission is refused rather than stored ==')
   check(
     'a bogus permission is a 400',

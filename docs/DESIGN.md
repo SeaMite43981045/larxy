@@ -492,32 +492,73 @@ Velocity 的实现（`v4_PlayerDataForwarding.java:154-173`）**总是写 4 段*
 
 ## 10. 数据模型（SQLite）
 
+> 下面是**实际落地**的表结构（迁移 0001–0007）。它与本节最初的设计草案有几处不同，
+> 差异列在表后——草案是按"每个属性一张表"推演的，实现按"谁拥有这个属性"归位。
+
 ```
-users            (id, username, password_hash, created_at, updated_at)
-settings         (key, value)                          -- 全局配置 KV
-routes           (id, name, enabled, lb_policy, 
-                  motd_override, maintenance_mode, maintenance_motd,
-                  fallback_backend_id, created_at, updated_at)
-route_hosts      (id, route_id, host, is_wildcard, is_primary)   -- 一个路由多个别名
-backends         (id, route_id, address, weight, enabled,
-                  proxy_protocol_mode,          -- none | proxy_v2 | bungee_legacy
-                  health_state, last_check_at, last_error)
-listeners        (id, bind_addr, port, default_route_id, enabled)  -- 多监听端口预留
-ip_rules         (id, scope, cidr, action, note, expires_at)      -- scope: global | route_id
-player_rules     (id, scope, name, uuid, action, note)            -- 玩家名黑白名单
-sessions         (id, started_at, ended_at, client_ip, host, route_id, backend_id,
-                  player_name, player_uuid, protocol_version, bytes_up, bytes_down, result)
-metric_samples   (ts, route_id, backend_id, conns, players, bytes_up, bytes_down, pings, errors)
-metric_hourly    (hour, route_id, backend_id, ...同上聚合...)
-log_entries      (ts, level, kind, client_ip, host, route_id, backend_id, player_name, message, fields_json)
-unmatched_hosts  (host, count, first_seen, last_seen, last_client_ip, last_protocol)
+users            (id, username, password_hash, role_name, disabled, created_at, updated_at)
+roles            (name, builtin, all_permissions, all_instances, created_at, updated_at)
+role_permissions (role_name, permission)
+role_instances   (role_name, instance_name)
+auth_sessions    (token_hash, user_id, created_at, expires_at, last_seen_at)  -- 只存哈希
+
+instances        (name, address, enabled, weight, forwarding,
+                  maintenance, maintenance_motd, motd_override, created_at, updated_at)
+routes           (name, lb, created_at, updated_at)
+route_hosts      (route_name, kind, host, position)          -- kind: exact | wildcard
+route_instances  (route_name, instance_name, position)       -- ON DELETE RESTRICT
+route_rules      (route_name, kind, value, position)         -- allow_ip|deny_ip|allow_name|deny_name
+
+session_logs     (id, started_at, ended_at, duration_ms, client_ip, host, raw_host,
+                  protocol, intent, route, instance, backend, player,
+                  bytes_up, bytes_down, result, error)
+metric_samples   (at, route, instance, connections, online, players, bytes_up, bytes_down, pings, errors)
+metric_hours     (at, route, instance, ...同上聚合...)
 ```
+
+索引：`auth_sessions(expires_at)`、`session_logs(ended_at DESC)`、`session_logs(player)`、
+`metric_samples(at)`、`metric_hours(at)`、`route_instances(instance_name)`。
+
+**与草案的差异，以及为什么：**
+
+| 草案 | 实现 | 理由 |
+|---|---|---|
+| 配置写在 `routes`/`backends` 上，实例是路由的从属 | 实例（`instances`）是**一等实体**，路由按名字引用 | 后端可以被重新寻址或改名而不动引用它的每条路由；面板也要独立管理它们 |
+| MOTD 覆盖与维护模式在 `routes` 上 | 在 **`instances`** 上 | 它们是**后端的属性**：一台机器进维护，所有指向它的路由都该看到；放在路由上会出现"同一台机器在某些路由上维护、另一些上正常" |
+| `fallback_backend_id` | **未实现** | 需要它的场景（后端全挂时兜底）目前用「路由下多个实例 + 健康摘除」覆盖；真要兜底也应该是路由级的一条普通实例，而不是一个特殊字段 |
+| `listeners` 表 | 在**配置文件**里 | 监听端口是启动参数，改它必须重启，放进可热改的库里只会造成"改了没反应"的错觉 |
+| `ip_rules` / `player_rules`（带 `scope` 列） | `route_rules`，作用域由所在路由隐含；全局规则在配置文件里 | 一张表两种作用域要靠一个可空的 `scope` 列表达，而"这条规则属于谁"其实是外键关系 |
+| `sessions` + `log_entries` | 合并为 `session_logs` 一张表 | 连接的结构化字段（IP/域名/路由/后端/玩家/流量/结果）本身就是"日志条目"，拆成两张表只会让面板要 join |
+| `settings` KV 表 | **已删除**（迁移 0007） | 建了但从未读写。配置属于配置文件——它可被审阅、可进版本控制 |
+| `unmatched_hosts` 表 | **未实现** | 未匹配的域名已经记在 `session_logs` 里（`result = no_route`），可以按需聚合；单独再存一份计数是冗余 |
 
 索引：`sessions(started_at)`、`sessions(client_ip)`、`sessions(player_name)`、`metric_samples(ts, route_id)`、`log_entries(ts)`、`route_hosts(host)` 唯一。
 
 > 数据面只读内存快照；写库全部走单写协程 + 批量事务（SQLite 单写者特性）。
 
 ---
+
+### 11.1 配置自检（`GET /api/diagnostics`）
+
+这个功能在设计文档里被点名 5 次（§6.1、§6.2、§11、§13、§16.6），是最后补上的那一块。
+它存在的理由很具体：**这个代理有好几种配错的方式，都会表现为「面板一切正常、服务器列表全挂」**。
+
+面板上一个绿点**不是**玩家能连上的证据。自检就是说出这句话的地方。
+
+| 代码 | 级别 | 抓什么 |
+|---|---|---|
+| `route_no_capacity` | error | 路由下的实例全部被停用 → 每个玩家都会看到「后端不可用」 |
+| `instance_unreachable` | warning | 已启用但探测不通的实例（带具体错误） |
+| `forwarding_mismatch` | error | 透传模式 + 探测不通 → **直接点名要改的后端配置项**（`proxies.proxy-protocol` / `settings.bungeecord`） |
+| `proxy_v2_firewall` | info | 用 PROXY v2 时必须把后端端口只对代理放行。**larxy 无法验证这一条**，所以是忠告而不是结论——但它必须一直显示，因为失败的后果是静默且严重的（任何客户端都能伪造源 IP） |
+| `listener_loopback` | warning | 监听只绑了环回 → 只有本机能连 |
+| `nothing_configured` / `no_routes` | info | 空配置的两种情况 |
+
+**健康探测现在跳过已停用的实例**，并清掉它们的结果。之前它照探不误，于是面板给一个不在轮换里的后端显示绿点和人数，而路由早就跳过了它——"面板说健康、数据面说没有可用实例"正是这个矛盾的现场，也正是它促成了这个包。
+
+**没有做的检查，以及为什么**：§6.2 建议「后端报出那两句 BungeeCord 错误时，自检直接提示」。这需要在数据面上解析**后端返回的登录断连包**——而 larxy 的设计前提是登录之后字节级盲转。为了一个提示语在热路径上加解析，代价与风险都不划算；真要做得作为独立决策重新评估。
+
+发现项按严重程度排序，并且**受 RBAC 范围过滤**：关于范围外实例的告警会连同它的存在与状态一起被隐藏。
 
 ## 11. HTTP API 契约
 
@@ -788,6 +829,8 @@ larxy/
 | 基于健康状态的摘除 | ✅ 已实现（优先选可达实例；全部不可达时仍会尝试，避免探测误报把整条路由打死） |
 | 维护模式 / MOTD 覆盖 | ✅ 已实现（由代理自己应答，并带上探测到的真实版本与人数） |
 | 限流与 ACL | ✅ 已实现（IP/CIDR、令牌桶、并发上限、临时封禁、玩家名黑白名单），含**按路由规则**，见 §8.1–8.2 |
+| 加权负载均衡 | ✅ 已实现（`weight` 按比例分配连接；权重相同即普通轮询） |
+| 配置自检 | ✅ 已实现，见 §11.1 |
 | 指标采样与保留 | ✅ 已实现（10 秒原始 7 天 → 小时聚合 30 天），见 §9.5 |
 | 图表 | ✅ 已实现（ECharts，仪表盘内可切换 1h / 6h / 24h / 7d / 30d） |
 | 连接日志与日志页 | ✅ 已实现（SQLite + 面板筛选分页），见 §9.4 |

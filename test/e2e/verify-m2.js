@@ -49,7 +49,7 @@ const UNMATCHED_MOTD = process.env.LARXY_UNMATCHED_MOTD || 'No larxy route for t
 const FIXTURE_ROUTE = 'e2e-m2'
 const FIXTURE_HOST = 'e2e-m2.larxy.test'
 const FIXTURE_INSTANCE = 'e2e-m2-backend'
-const FIXTURE_BACKEND = process.env.LARXY_BACKEND || '127.0.0.1:25566'
+const FIXTURE_BACKEND = process.env.LARXY_BACKEND || '127.0.0.1:25568'
 const BACKEND_MOTD = process.env.LARXY_BACKEND_MOTD || 'larxy M1 test backend'
 const DOWN_MOTD = process.env.LARXY_DOWN_MOTD || 'This backend is currently unavailable'
 

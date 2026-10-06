@@ -2,6 +2,7 @@ package router
 
 import (
 	"net/netip"
+	"strings"
 	"testing"
 
 	"github.com/SeaMite43981045/larxy/internal/access"
@@ -129,5 +130,109 @@ func TestRouteAccessIsCopiedNotShared(t *testing.T) {
 	got, _ := table.ByName("r")
 	if got.AllowsAddress(outside).Allowed {
 		t.Error("the route's rule changed when the caller's slice was mutated")
+	}
+}
+
+func TestWeightedSelectionIsProportional(t *testing.T) {
+	// The property the field promises: over a full turn, each instance receives
+	// connections in proportion to its weight.
+	a := inst("a", "127.0.0.1:1")
+	a.Weight = 1
+	b := inst("b", "127.0.0.1:2")
+	b.Weight = 3
+	table := mustTable(t, []Instance{a, b}, []Route{route("r", []string{"x.test"}, "a", "b")})
+	r, _ := table.ByName("r")
+
+	counts := map[string]int{}
+	const picks = 40 // ten full turns of four slots
+	for i := 0; i < picks; i++ {
+		got, ok := table.Pick(r)
+		if !ok {
+			t.Fatal("nothing was chosen")
+		}
+		counts[got.Name]++
+	}
+	if counts["a"] != 10 || counts["b"] != 30 {
+		t.Errorf("counts = %v, want a=10 b=30", counts)
+	}
+}
+
+func TestEqualWeightsBehaveLikePlainRoundRobin(t *testing.T) {
+	// A route that never touched the weight field has to keep rotating exactly as it
+	// did before weighting existed, or the change is a silent behaviour change.
+	table := mustTable(t,
+		[]Instance{inst("a", "127.0.0.1:1"), inst("b", "127.0.0.1:2"), inst("c", "127.0.0.1:3")},
+		[]Route{route("r", []string{"x.test"}, "a", "b", "c")},
+	)
+	r, _ := table.ByName("r")
+
+	var got []string
+	for i := 0; i < 6; i++ {
+		in, _ := table.Pick(r)
+		got = append(got, in.Name)
+	}
+	want := "a,b,c,a,b,c"
+	if strings.Join(got, ",") != want {
+		t.Errorf("order = %v, want %s", got, want)
+	}
+}
+
+func TestZeroWeightCountsAsOne(t *testing.T) {
+	// Taking a backend out of rotation is what the enabled switch is for. Treating a
+	// zero weight as an exclusion would give a second, silent way to do it.
+	a := inst("a", "127.0.0.1:1")
+	a.Weight = 0
+	table := mustTable(t,
+		[]Instance{a, inst("b", "127.0.0.1:2")},
+		[]Route{route("r", []string{"x.test"}, "a", "b")},
+	)
+	r, _ := table.ByName("r")
+
+	counts := map[string]int{}
+	for i := 0; i < 10; i++ {
+		in, _ := table.Pick(r)
+		counts[in.Name]++
+	}
+	if counts["a"] != 5 {
+		t.Errorf("counts = %v, want an even split: a zero weight is a baseline, not an exclusion", counts)
+	}
+}
+
+func TestWeightIsBounded(t *testing.T) {
+	// A typo like 100000 would otherwise let one instance take every connection on a
+	// route that was meant to share them.
+	a := inst("a", "127.0.0.1:1")
+	a.Weight = MaxInstanceWeight + 1
+	if _, err := NewTable([]Instance{a}, []Route{route("r", []string{"x.test"}, "a")}); err == nil {
+		t.Fatal("a weight above the maximum was accepted")
+	}
+
+	// And the maximum itself is fine.
+	b := inst("b", "127.0.0.1:1")
+	b.Weight = MaxInstanceWeight
+	if _, err := NewTable([]Instance{b}, []Route{route("r", []string{"x.test"}, "b")}); err != nil {
+		t.Errorf("the maximum weight was rejected: %v", err)
+	}
+}
+
+func TestUnknownLoadBalancingPolicyIsRejected(t *testing.T) {
+	// A stored policy that is not implemented is worse than a rejected one: the
+	// operator believes they configured least-connections and silently gets
+	// round-robin.
+	for _, policy := range []string{"least_conn", "random", "RoundRobin", "round-robin"} {
+		candidate := route("r", []string{"x.test"}, "a")
+		candidate.LB = policy
+		if _, err := NewTable([]Instance{inst("a", "127.0.0.1:1")}, []Route{candidate}); err == nil {
+			t.Errorf("policy %q was accepted", policy)
+		}
+	}
+
+	// Empty means the default, and the default is accepted explicitly too.
+	for _, policy := range []string{"", "round_robin"} {
+		candidate := route("r", []string{"x.test"}, "a")
+		candidate.LB = policy
+		if _, err := NewTable([]Instance{inst("a", "127.0.0.1:1")}, []Route{candidate}); err != nil {
+			t.Errorf("policy %q was rejected: %v", policy, err)
+		}
 	}
 }
