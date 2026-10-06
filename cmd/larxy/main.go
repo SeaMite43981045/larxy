@@ -21,6 +21,7 @@ import (
 	"github.com/SeaMite43981045/larxy/internal/api"
 	"github.com/SeaMite43981045/larxy/internal/auth"
 	"github.com/SeaMite43981045/larxy/internal/config"
+	"github.com/SeaMite43981045/larxy/internal/health"
 	"github.com/SeaMite43981045/larxy/internal/proxy"
 	"github.com/SeaMite43981045/larxy/internal/router"
 	"github.com/SeaMite43981045/larxy/internal/store"
@@ -141,6 +142,16 @@ func run() error {
 		boundAddrs = append(boundAddrs, l.Bind)
 	}
 
+	// The health checker probes every instance on an interval. It reads the
+	// routing table through a function, so a configuration change is picked up
+	// without restarting it. It is created before the API server because the
+	// server exposes its results.
+	checker := health.New(health.Options{
+		Instances: func() []*router.Instance { return routeTable.Instances() },
+		Logger:    logger,
+	})
+	go checker.Run(ctx)
+
 	srv, err := api.New(api.Options{
 		Store:   st,
 		Config:  cfg,
@@ -155,6 +166,7 @@ func run() error {
 			Sessions:  dataPlane.Sessions,
 			Totals:    dataPlane.Totals,
 			Listeners: func() []string { return boundAddrs },
+			Health:    checker.Snapshot,
 		},
 	})
 	if err != nil {

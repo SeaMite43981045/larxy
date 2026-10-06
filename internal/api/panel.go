@@ -2,7 +2,9 @@ package api
 
 import (
 	"net/http"
+	"time"
 
+	"github.com/SeaMite43981045/larxy/internal/health"
 	"github.com/SeaMite43981045/larxy/internal/proxy"
 	"github.com/SeaMite43981045/larxy/internal/router"
 )
@@ -17,6 +19,9 @@ type PanelData struct {
 	Sessions  func() []proxy.LiveConn
 	Totals    func() proxy.Totals
 	Listeners func() []string
+	// Health returns the last probe of every instance by name. Instances that
+	// have not been probed yet are absent rather than present-and-healthy.
+	Health func() map[string]health.Result
 }
 
 func (p *PanelData) table() *router.Table {
@@ -45,6 +50,51 @@ func (p *PanelData) listeners() []string {
 		return []string{}
 	}
 	return p.Listeners()
+}
+
+func (p *PanelData) health() map[string]health.Result {
+	if p == nil || p.Health == nil {
+		return nil
+	}
+	return p.Health()
+}
+
+// HealthView is an instance's last probe, shaped for the panel.
+//
+// Known is separate from Healthy on purpose: before the first probe finishes
+// there is no answer, and reporting "healthy" for an unchecked backend is how a
+// dead server looks fine.
+type HealthView struct {
+	Known     bool       `json:"known"`
+	Healthy   bool       `json:"healthy"`
+	LatencyMS int        `json:"latency_ms,omitempty"`
+	Error     string     `json:"error,omitempty"`
+	CheckedAt *time.Time `json:"checked_at,omitempty"`
+
+	BackendVersion  string `json:"backend_version,omitempty"`
+	BackendProtocol *int32 `json:"backend_protocol,omitempty"`
+	BackendMOTD     string `json:"backend_motd,omitempty"`
+	BackendPlayers  *int   `json:"backend_players,omitempty"`
+	BackendMax      *int   `json:"backend_max_players,omitempty"`
+}
+
+func healthView(res health.Result, found bool) HealthView {
+	if !found || !res.Known() {
+		return HealthView{}
+	}
+	at := res.CheckedAt
+	return HealthView{
+		Known:           true,
+		Healthy:         res.Healthy,
+		LatencyMS:       res.LatencyMS,
+		Error:           res.Error,
+		CheckedAt:       &at,
+		BackendVersion:  res.Version,
+		BackendProtocol: &res.Protocol,
+		BackendMOTD:     res.MOTD,
+		BackendPlayers:  &res.Players,
+		BackendMax:      &res.MaxPlayers,
+	}
 }
 
 // counters are the live figures attached to an instance or a route.
@@ -118,6 +168,10 @@ type InstanceView struct {
 	// Routes names the routes that can send players here, which is what an
 	// operator needs before disabling or re-addressing an instance.
 	Routes []string `json:"routes"`
+
+	// Health is the backend's own last server list ping, so the panel can show
+	// "is it up" next to "are players on it".
+	Health HealthView `json:"health"`
 }
 
 // RouteView is a route plus its live figures.
@@ -147,6 +201,7 @@ func (s *Server) instanceViews() ([]InstanceView, map[string]*counters) {
 		return []InstanceView{}, nil
 	}
 	byInstance, _, _ := aggregate(s.panel.sessions())
+	probes := s.panel.health()
 
 	// Which routes use which instances, so the detail page can warn before an
 	// instance is disabled out from under a live route.
@@ -174,6 +229,8 @@ func (s *Server) instanceViews() ([]InstanceView, map[string]*counters) {
 		if c := byInstance[in.Name]; c != nil {
 			view.counters = *c
 		}
+		res, found := probes[in.Name]
+		view.Health = healthView(res, found)
 		out = append(out, view)
 	}
 	return out, byInstance
@@ -239,6 +296,10 @@ func (s *Server) handleInstance(w http.ResponseWriter, r *http.Request) {
 	if c := byInstance[instance.Name]; c != nil {
 		view.counters = *c
 	}
+	probes := s.panel.health()
+	res, found := probes[instance.Name]
+	view.Health = healthView(res, found)
+
 	for _, r := range table.Routes() {
 		for _, ref := range r.Instances {
 			if ref == instance.Name {
@@ -289,6 +350,12 @@ type overviewResponse struct {
 	Instances     int      `json:"instances"`
 	Routes        int      `json:"routes"`
 
+	// InstancesKnown counts instances that have been probed at least once, and
+	// InstancesHealthy how many of those answered. The dashboard shows "2 / 3"
+	// from these, and shows nothing until Known is non-zero.
+	InstancesKnown   int `json:"instances_known"`
+	InstancesHealthy int `json:"instances_healthy"`
+
 	counters
 }
 
@@ -310,12 +377,25 @@ func (s *Server) handleOverview(w http.ResponseWriter, r *http.Request) {
 		total.Connections = reg.Connections
 	}
 
+	known, healthy := 0, 0
+	for _, res := range s.panel.health() {
+		if !res.Known() {
+			continue
+		}
+		known++
+		if res.Healthy {
+			healthy++
+		}
+	}
+
 	writeJSON(w, s.logger, http.StatusOK, overviewResponse{
-		Version:       s.version,
-		UptimeSeconds: int64(s.now().Sub(s.started).Seconds()),
-		Listeners:     s.panel.listeners(),
-		Instances:     instanceCount,
-		Routes:        routeCount,
-		counters:      total,
+		Version:          s.version,
+		UptimeSeconds:    int64(s.now().Sub(s.started).Seconds()),
+		Listeners:        s.panel.listeners(),
+		Instances:        instanceCount,
+		Routes:           routeCount,
+		InstancesKnown:   known,
+		InstancesHealthy: healthy,
+		counters:         total,
 	})
 }
