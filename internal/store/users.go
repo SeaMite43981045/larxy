@@ -48,8 +48,13 @@ func scanUser(row interface{ Scan(...any) error }) (User, error) {
 // CountUsers reports how many panel accounts exist, which drives first-run
 // bootstrap.
 func (s *Store) CountUsers(ctx context.Context) (int, error) {
+	return CountUsersQ(ctx, s.db)
+}
+
+// CountUsersQ counts accounts on any querier.
+func CountUsersQ(ctx context.Context, q Querier) (int, error) {
 	var n int
-	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(1) FROM users`).Scan(&n); err != nil {
+	if err := q.QueryRowContext(ctx, `SELECT COUNT(1) FROM users`).Scan(&n); err != nil {
 		return 0, fmt.Errorf("count users: %w", err)
 	}
 	return n, nil
@@ -99,9 +104,9 @@ func CreateUser(ctx context.Context, q Querier, username, passwordHash, roleName
 	}, nil
 }
 
-// UserByUsername looks up an account by name, returning ErrNotFound if absent.
-func (s *Store) UserByUsername(ctx context.Context, username string) (User, error) {
-	row := s.db.QueryRowContext(ctx,
+// LoadUserByUsername looks up an account by name, returning ErrNotFound if absent.
+func LoadUserByUsername(ctx context.Context, q Querier, username string) (User, error) {
+	row := q.QueryRowContext(ctx,
 		`SELECT `+userColumns+` FROM users WHERE username = ?`, username)
 	u, err := scanUser(row)
 	if err != nil && !errors.Is(err, ErrNotFound) {
@@ -110,15 +115,25 @@ func (s *Store) UserByUsername(ctx context.Context, username string) (User, erro
 	return u, err
 }
 
-// UserByID looks up an account by primary key.
-func (s *Store) UserByID(ctx context.Context, id int64) (User, error) {
-	row := s.db.QueryRowContext(ctx,
+// LoadUserByID looks up an account by primary key.
+func LoadUserByID(ctx context.Context, q Querier, id int64) (User, error) {
+	row := q.QueryRowContext(ctx,
 		`SELECT `+userColumns+` FROM users WHERE id = ?`, id)
 	u, err := scanUser(row)
 	if err != nil && !errors.Is(err, ErrNotFound) {
 		return User{}, fmt.Errorf("look up user %d: %w", id, err)
 	}
 	return u, err
+}
+
+// UserByUsername looks up an account by name on the pool.
+func (s *Store) UserByUsername(ctx context.Context, username string) (User, error) {
+	return LoadUserByUsername(ctx, s.db, username)
+}
+
+// UserByID looks up an account by primary key on the pool.
+func (s *Store) UserByID(ctx context.Context, id int64) (User, error) {
+	return LoadUserByID(ctx, s.db, id)
 }
 
 // SetUserPassword replaces an account's password hash.

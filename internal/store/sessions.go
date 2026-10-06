@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"time"
@@ -25,20 +26,21 @@ func (s *Store) CreateAuthSession(ctx context.Context, tokenHash string, userID 
 // expired sessions. It returns ErrNotFound when the session is unknown or has
 // expired.
 func (s *Store) AuthSessionUser(ctx context.Context, tokenHash string, now time.Time) (User, error) {
-	row := s.db.QueryRowContext(ctx,
-		`SELECT u.id, u.username, u.password_hash, u.created_at, u.updated_at
-		   FROM auth_sessions s
-		   JOIN users u ON u.id = s.user_id
-		  WHERE s.token_hash = ? AND s.expires_at > ?`,
-		tokenHash, now.Unix())
-	u, err := scanUser(row)
+	// Two queries rather than one join. The join would need the user columns
+	// spelled out with a table prefix, which is a second copy of the list in
+	// userColumns — and a copy that goes stale the moment a column is added,
+	// which is exactly what happened when role_name and disabled arrived.
+	var userID int64
+	err := s.db.QueryRowContext(ctx,
+		`SELECT user_id FROM auth_sessions WHERE token_hash = ? AND expires_at > ?`,
+		tokenHash, now.Unix()).Scan(&userID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return User{}, ErrNotFound
+	}
 	if err != nil {
-		if errors.Is(err, ErrNotFound) {
-			return User{}, ErrNotFound
-		}
 		return User{}, fmt.Errorf("resolve auth session: %w", err)
 	}
-	return u, nil
+	return LoadUserByID(ctx, s.db, userID)
 }
 
 // TouchAuthSession records session activity. Errors are returned so callers can
@@ -80,7 +82,17 @@ func (s *Store) DeleteExpiredAuthSessions(ctx context.Context, now time.Time) (i
 // DeleteUserAuthSessions revokes every session of an account, e.g. after a
 // password change.
 func (s *Store) DeleteUserAuthSessions(ctx context.Context, userID int64) error {
-	if _, err := s.db.ExecContext(ctx,
+	return DeleteUserAuthSessionsQ(ctx, s.db, userID)
+}
+
+// DeleteUserAuthSessionsQ revokes every session for an account.
+//
+// It takes a Querier because revoking has to happen in the same transaction as
+// the password change it belongs to: a password that is replaced without its
+// sessions being revoked leaves the old sessions usable, and doing the two
+// separately means a failure between them is possible.
+func DeleteUserAuthSessionsQ(ctx context.Context, q Querier, userID int64) error {
+	if _, err := q.ExecContext(ctx,
 		`DELETE FROM auth_sessions WHERE user_id = ?`, userID); err != nil {
 		return fmt.Errorf("revoke sessions for user %d: %w", userID, err)
 	}
