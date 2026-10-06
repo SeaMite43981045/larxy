@@ -188,6 +188,44 @@ func run() error {
 		BackendDownMOTD:       cfg.Proxy.BackendDownMOTD,
 		AnswerUnmatchedStatus: cfg.Proxy.AnswerUnmatchedStatus,
 		Access:                accessPolicy,
+		// Finished connections are written to the log here. The proxy reports every
+		// one and leaves the decision of what is worth keeping to ShouldLog, which is
+		// where the knowledge of the outcomes lives.
+		OnSession: func(sess proxy.Session) {
+			if !sess.ShouldLog() {
+				return
+			}
+			// The write must not be cancelled just because the process is stopping, or
+			// shutdown would lose whatever ended last.
+			writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			defer cancel()
+
+			rec := store.SessionLogRecord{
+				StartedAt:  sess.StartedAt,
+				EndedAt:    sess.EndedAt,
+				DurationMS: sess.Duration().Milliseconds(),
+				ClientIP:   sess.ClientAddr,
+				Host:       sess.Host,
+				RawHost:    sess.RawHost,
+				Protocol:   sess.Protocol,
+				Intent:     sess.NextState,
+				Route:      sess.Route,
+				Instance:   sess.Instance,
+				Backend:    sess.Backend,
+				Player:     sess.PlayerName,
+				BytesUp:    sess.BytesUp,
+				BytesDown:  sess.BytesDown,
+				Result:     sess.Result(),
+			}
+			if sess.Err != nil {
+				rec.Error = sess.Err.Error()
+			}
+			if err := store.InsertSessionLog(writeCtx, st.DB(), rec); err != nil {
+				// A log that cannot be written must not take a connection down with it;
+				// the session has already ended by this point.
+				logger.Warn("could not write the session log", "error", err)
+			}
+		},
 		BackendStatus: func(name string) proxy.BackendStatus {
 			result, ok := checker.Result(name)
 			if !ok || !result.Known() {
@@ -256,7 +294,7 @@ func run() error {
 		ErrorLog: slog.NewLogLogger(logger.Handler(), slog.LevelWarn),
 	}
 
-	go pruneSessions(ctx, st, logger)
+	go pruneSessions(ctx, st, logger, cfg.SessionRetention())
 
 	serveErr := make(chan error, 1)
 	go func() { serveErr <- httpSrv.ListenAndServe() }()
@@ -388,7 +426,7 @@ func generatePassword() (string, error) {
 
 // pruneSessions periodically removes expired login sessions. It shares the
 // process context, so it stops on shutdown.
-func pruneSessions(ctx context.Context, st *store.Store, logger *slog.Logger) {
+func pruneSessions(ctx context.Context, st *store.Store, logger *slog.Logger, retention time.Duration) {
 	ticker := time.NewTicker(time.Hour)
 	defer ticker.Stop()
 	for {
@@ -403,6 +441,19 @@ func pruneSessions(ctx context.Context, st *store.Store, logger *slog.Logger) {
 			}
 			if n > 0 {
 				logger.Debug("pruned expired sessions", "count", n)
+			}
+
+			// The connection log is pruned on the same tick. Hourly granularity against
+			// a retention measured in days means a row lives at most an hour past its
+			// time, which nobody will notice.
+			cutoff := time.Now().Add(-retention)
+			pruned, err := store.DeleteSessionLogsBefore(ctx, st.DB(), cutoff)
+			if err != nil {
+				logger.Warn("pruning the connection log failed", "error", err)
+				continue
+			}
+			if pruned > 0 {
+				logger.Debug("pruned the connection log", "count", pruned)
 			}
 		}
 	}

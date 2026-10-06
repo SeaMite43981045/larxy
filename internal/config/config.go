@@ -62,7 +62,26 @@ type Database struct {
 type Log struct {
 	// Level is one of debug, info, warn, error.
 	Level string `json:"level"`
+
+	// SessionRetentionDays is how long a finished connection is kept.
+	//
+	// Zero means the default rather than nothing: a log that silently retains
+	// nothing is worse than no log at all, because the panel still shows the table
+	// and it always looks empty.
+	SessionRetentionDays int `json:"session_retention_days"`
 }
+
+// SessionRetention resolves the retention, applying the default.
+func (c *Config) SessionRetention() time.Duration {
+	days := c.Log.SessionRetentionDays
+	if days <= 0 {
+		days = DefaultSessionRetentionDays
+	}
+	return time.Duration(days) * 24 * time.Hour
+}
+
+// DefaultSessionRetentionDays is the retention applied when none is configured.
+const DefaultSessionRetentionDays = 7
 
 // Proxy configures the Minecraft data plane.
 //

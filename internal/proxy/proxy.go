@@ -126,6 +126,42 @@ type BackendStatus struct {
 	Max         int
 }
 
+// Result classifies how a connection ended, as a stable value for the log.
+//
+// It lives here rather than in the caller because this is where the errors are
+// defined. A caller would have to re-derive the same mapping from error values,
+// and the two would drift apart the first time an error was added.
+func (sess Session) Result() string {
+	switch {
+	case errors.Is(sess.Err, ErrLegacyPing):
+		return "legacy_ping"
+	case errors.Is(sess.Err, ErrNoRoute):
+		return "no_route"
+	case errors.Is(sess.Err, ErrNoBackend):
+		return "no_backend"
+	case errors.Is(sess.Err, ErrMaintenance):
+		return "maintenance"
+	case sess.Err == nil:
+		return "ok"
+	case isNormalClose(sess.Err):
+		return "closed"
+	default:
+		return "error"
+	}
+}
+
+// ShouldLog reports whether a session is worth a row in the connection log.
+//
+// A successful server list ping is deliberately excluded. It is the
+// highest-volume event larxy sees — a client with the multiplayer menu open sends
+// one a second — and the least informative, so keeping them would fill the whole
+// retention window with nothing. A ping that failed to route is kept, because
+// that is either a scanner or a client pointed at the wrong hostname, and both are
+// worth seeing.
+func (sess Session) ShouldLog() bool {
+	return !(sess.NextState == mcproto.StateStatus && sess.Err == nil)
+}
+
 // Session is one finished player connection as the proxy saw it.
 //
 // It is the only thing the proxy reports upward. Metrics, logging, webhook

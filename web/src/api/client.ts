@@ -313,6 +313,63 @@ export const updateRoute = (name: string, body: RouteWrite): Promise<{ routes: R
 export const deleteRoute = (name: string): Promise<{ routes: RouteView[] }> =>
   request(`/api/routes/${encodeURIComponent(name)}`, { method: 'DELETE' })
 
+// ---- the connection log -----------------------------------------------------
+
+/**
+ * One finished connection.
+ *
+ * `result` is the classification the proxy made, so the panel can filter on an
+ * outcome rather than pattern-matching an error string.
+ */
+export interface SessionLog {
+  id: number
+  started_at: string
+  ended_at: string
+  duration_ms: number
+  client_ip: string
+  host: string
+  raw_host: string
+  protocol: number
+  intent: number
+  route: string
+  instance: string
+  backend: string
+  player: string
+  bytes_up: number
+  bytes_down: number
+  result: string
+  error: string
+}
+
+export interface LogQuery {
+  result?: string
+  player?: string
+  host?: string
+  route?: string
+  since?: string
+  limit?: number
+  offset?: number
+}
+
+export interface LogsPayload {
+  logs: SessionLog[]
+  total: number
+  /** The outcomes this build produces, so the filter cannot offer a stale value. */
+  results: string[]
+}
+
+export const fetchLogs = (query: LogQuery = {}): Promise<LogsPayload> => {
+  const params = new URLSearchParams()
+  for (const [key, value] of Object.entries(query)) {
+    // An empty filter means "no filter", not "match the empty string", which would
+    // silently return nothing.
+    if (value === undefined || value === null || value === '') continue
+    params.set(key, String(value))
+  }
+  const suffix = params.toString()
+  return request(`/api/logs${suffix ? `?${suffix}` : ''}`)
+}
+
 // ---- accounts and roles -----------------------------------------------------
 
 export interface UsersPayload {

@@ -171,6 +171,10 @@ func (s *Server) routes() {
 	// Live players are instance detail, so they follow instances.view.
 	s.mux.HandleFunc("GET /api/sessions",
 		s.requireAuth(s.requirePermission(rbac.InstancesView, s.handleSessions)))
+	// The connection log. Its own permission, because it carries client addresses
+	// and player names across every route rather than only what is live now.
+	s.mux.HandleFunc("GET /api/logs",
+		s.requireAuth(s.requirePermission(rbac.LogsView, s.handleLogs)))
 
 	// Configuration writes. Being non-GET, they are already covered by the
 	// cross-origin protection middleware; the session check runs first so an
