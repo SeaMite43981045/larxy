@@ -11,12 +11,11 @@ import {
   NModal,
   NPopconfirm,
   NRadio,
-  NResult,
   NSpace,
   NTag,
   useMessage,
 } from 'naive-ui'
-import { CircleAlert, Plus, RefreshCw, Search, Trash2 } from '@lucide/vue'
+import { CircleAlert, Info, Plus, RefreshCw, Search, Trash2 } from '@lucide/vue'
 
 import {
   createInstance,
@@ -515,14 +514,18 @@ function forwardingNote(mode: string): string {
       </div>
 
       <!-- Nothing selected: a first visit, or a remembered instance that has since
-           been removed. status="info", not an error — nothing went wrong. -->
-      <n-result
-        v-else
-        status="info"
-        size="large"
-        :title="t('instances.emptyTitle')"
-        :description="t('instances.emptyBody')"
-      />
+           been removed. Hand-built rather than <n-result>, because the mockup
+           calls for a bordered panel with a fixed minimum height — that height is
+           what keeps the two-column layout from collapsing when nothing is
+           selected, and n-result provides neither. Not an error state: nothing
+           has gone wrong, the user simply has not picked anything. -->
+      <div v-else class="result">
+        <div class="r-icon">
+          <Info :size="56" :stroke-width="1.25" />
+        </div>
+        <h4 class="r-title">{{ t('instances.emptyTitle') }}</h4>
+        <p class="r-desc">{{ t('instances.emptyBody') }}</p>
+      </div>
     </div>
 
     <n-modal v-model:show="createDialog">
@@ -569,6 +572,44 @@ function forwardingNote(mode: string): string {
 </template>
 
 <style scoped>
+/* The mockup's empty state: a bordered panel with a fixed minimum height, so the
+   two-column layout keeps its shape whether or not an instance is selected. */
+.result {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  min-height: 440px;
+  padding: 56px 24px;
+  border: 1px solid var(--border);
+  border-radius: 2px;
+  background: var(--panel);
+}
+
+.result .r-icon {
+  color: var(--text-3);
+  margin-bottom: 18px;
+}
+
+.result .r-title {
+  margin: 0 0 8px;
+  font-size: 20px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+
+.result .r-desc {
+  margin: 0;
+  max-width: 430px;
+  font-size: 13px;
+  line-height: 1.8;
+  color: var(--text-2);
+  /* The mockup breaks this line in two. The break belongs to the copy, so it
+     lives in the translated string and is honoured here. */
+  white-space: pre-line;
+}
+
 .master-detail {
   display: grid;
   grid-template-columns: 286px minmax(0, 1fr);

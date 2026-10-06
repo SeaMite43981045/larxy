@@ -73,7 +73,7 @@ const enUS: typeof zhCN = {
 
     emptyTitle: 'No instance selected',
     emptyBody:
-      'Pick an instance on the left to see its players and settings. Nothing is selected on a first visit; after that your last choice is remembered.',
+      'Pick an instance on the left to see its players and settings.\nNothing is selected on a first visit; after that your last choice is remembered.',
 
     players: 'Players online',
     playersCount: '{n}',
