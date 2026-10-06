@@ -1,10 +1,11 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, h, onMounted, ref } from 'vue'
 import type { Component } from 'vue'
 import { RouterLink, RouterView, useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
-import { NButton, NSelect, NSpace } from 'naive-ui'
+import { NButton, NDropdown, NSelect, NSpace } from 'naive-ui'
 import {
+  Check,
   LayoutDashboard,
   LogOut,
   Monitor,
@@ -19,7 +20,7 @@ import {
 import { fetchStatus, type StatusResponse } from '../api/client'
 import { setLocale, type AppLocale } from '../i18n'
 import { useAuthStore } from '../stores/auth'
-import { useThemeStore, type ThemeMode } from '../theme'
+import { THEME_MODES, useThemeStore, type ThemeMode } from '../theme'
 
 const { t, locale } = useI18n()
 const auth = useAuthStore()
@@ -50,6 +51,25 @@ const currentLocale = computed({
 
 const themeIcons: Record<ThemeMode, Component> = { system: Monitor, light: Sun, dark: Moon }
 const themeLabel = computed(() => t(`theme.${theme.mode}`))
+
+/**
+ * Theme options for the dropdown.
+ *
+ * The active mode is shown with a check rather than by hiding the others, so the
+ * menu always reads as "three choices, one of which is current" and the control
+ * no longer cycles blindly through the states on every click.
+ */
+const themeOptions = computed(() =>
+  THEME_MODES.map((mode) => ({
+    key: mode,
+    label: t(`theme.${mode}`),
+    icon: () => h(theme.mode === mode ? Check : themeIcons[mode], { size: 15, strokeWidth: 2 }),
+  })),
+)
+
+function handleThemeSelect(key: string): void {
+  theme.setMode(key as ThemeMode)
+}
 
 // The sidebar footer reports the real listener, so it is fetched rather than
 // hard-coded. A failure is not worth surfacing here; the dashboard explains it.
@@ -103,12 +123,19 @@ async function handleSignOut(): Promise<void> {
       <header class="top">
         <h1>{{ pageTitle }}</h1>
         <n-space align="center" :size="6">
-          <n-button quaternary size="small" :title="t('theme.label')" @click="theme.cycle()">
-            <template #icon>
-              <component :is="themeIcons[theme.mode]" :size="15" :stroke-width="2" />
-            </template>
-            {{ themeLabel }}
-          </n-button>
+          <n-dropdown
+            trigger="click"
+            :options="themeOptions"
+            :value="theme.mode"
+            @select="handleThemeSelect"
+          >
+            <n-button quaternary size="small" :title="t('theme.label')">
+              <template #icon>
+                <component :is="themeIcons[theme.mode]" :size="15" :stroke-width="2" />
+              </template>
+              {{ themeLabel }}
+            </n-button>
+          </n-dropdown>
           <n-select
             v-model:value="currentLocale"
             :options="localeOptions"

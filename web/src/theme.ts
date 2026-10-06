@@ -4,8 +4,10 @@ import type { GlobalThemeOverrides } from 'naive-ui'
 
 export type ThemeMode = 'system' | 'light' | 'dark'
 
+/** The modes, in the order the switcher presents them. */
+export const THEME_MODES: ThemeMode[] = ['system', 'light', 'dark']
+
 const STORAGE_KEY = 'larxy.theme'
-const MODES: ThemeMode[] = ['system', 'light', 'dark']
 
 /**
  * Theme state for the panel.
@@ -17,7 +19,9 @@ const MODES: ThemeMode[] = ['system', 'light', 'dark']
  */
 export const useThemeStore = defineStore('theme', () => {
   const saved = localStorage.getItem(STORAGE_KEY)
-  const mode = ref<ThemeMode>(MODES.includes(saved as ThemeMode) ? (saved as ThemeMode) : 'system')
+  const mode = ref<ThemeMode>(
+    THEME_MODES.includes(saved as ThemeMode) ? (saved as ThemeMode) : 'system',
+  )
 
   const media = window.matchMedia('(prefers-color-scheme: dark)')
   const systemDark = ref(media.matches)
@@ -41,11 +45,7 @@ export const useThemeStore = defineStore('theme', () => {
     localStorage.setItem(STORAGE_KEY, next)
   }
 
-  function cycle(): void {
-    setMode(MODES[(MODES.indexOf(mode.value) + 1) % MODES.length])
-  }
-
-  return { mode, isDark, setMode, cycle }
+  return { mode, isDark, setMode }
 })
 
 /**
