@@ -46,6 +46,7 @@ larxy.json
 # Editor / OS
 .vscode/
 .idea/
+.DS_Store
 Thumbs.db
 desktop.ini
 # Editor and tooling backup files, e.g. the "larxy.exe~" a Windows build can leave.

@@ -27,7 +27,7 @@
 - ❌ **不做跨服/传送**：没有 `/server` 命令、不能在代理层切换后端。一个连接的整个生命周期只对应一个后端。
 - ❌ **不支持基岩版**：不做 UDP/RakNet。Java 与 Bedrock 是两套完全不同的协议，混做会拖垮架构。
 - ❌ **不做 Agent / 多节点**：没有中转服务器、没有内网穿透、没有远程节点管理。这是你已确认的。
-- ❌ **不做多用户 RBAC**：当前为单管理员账号。数据模型预留 `users` 表，但接口不做权限分层。
+- ~~**不做多用户 RBAC**~~：**该决策已被取代**——多用户、8 个权限、按实例作用域限定均已实现，规则见 [RBAC.md](RBAC.md)。保留此条只为记录当初的范围判断。
 - ⏸ **不做后端 RCON 控制台**：广播/踢人/执行命令暂缓，视后续需要再加。
 
 ---
@@ -648,13 +648,13 @@ GET    /api/events                SSE：事件流 + 指标推送（单向推流�
 ```
 vue 3.5.43 · vite 8.3.2 · @vitejs/plugin-vue 6.0.9 · typescript 6.0.3 · vue-tsc 3.3.12
 naive-ui 2.45.3 · pinia 4.0.3 · vue-router 5.3.1
-unplugin-auto-import 21.1.0 · unplugin-vue-components 32.1.0
-echarts 6.1.0 · vue-echarts 8.3.1
+unplugin-vue-components 32.1.0 · @lucide/vue 1.52.0
+echarts 6.1.0（直接使用 `echarts/core` 按需引入，未用 vue-echarts 封装）
 ```
 
-- 约束依据：vite 8 `engines.node ^20.19.0||>=22.12.0`（Node 24 ✓）；plugin-vue 6 的 peer 含 `vite ^8`；pinia 4 peer `vue ^3.5.11` + `typescript >=5.6.0`；vue-router 5 peer `vue ^3.5.34`；**vue-echarts 8 的 peer 要求 `echarts ^6.0.0`，不能配 echarts 5**。
+- 约束依据：vite 8 `engines.node ^20.19.0||>=22.12.0`（Node 24 ✓）；plugin-vue 6 的 peer 含 `vite ^8`；pinia 4 peer `vue ^3.5.11` + `typescript >=5.6.0`；vue-router 5 peer `vue ^3.5.34`；icon 库用 `@lucide/vue`（注意：包名不是 `lucide-vue` 或 `lucide-vue-next`）。
 - **Vue 3.6 尚未 GA**（最新 `3.6.0-rc.10`）→ 锁 3.5.43。
-- naive-ui：`peer vue ^3.0.0`、`sideEffects: false`、**CSS-in-JS 无需引任何 CSS**；按需引入用 `NaiveUiResolver`（已实测生成 `components.d.ts`）；图标用 `@vicons/*`。
+- naive-ui：`peer vue ^3.0.0`、`sideEffects: false`、**CSS-in-JS 无需引任何 CSS**；按需引入用 `NaiveUiResolver`（已实测生成 `components.d.ts`）。
 - ⚠️ **Vite 8 已换 Rolldown** → 配置里 `build.rollupOptions` 需写成 `build.rolldownOptions`。
 - 体积参考（gzip 增量）：基线 vue 23.8 KB → +naive-ui(6 组件按需) ≈145 KB → +echarts(按需) ≈208 KB。
 
@@ -667,15 +667,15 @@ echarts 6.1.0 · vue-echarts 8.3.1
 | SQLite 参数 | DSN `?_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)&_pragma=synchronous(NORMAL)&_pragma=foreign_keys(ON)`，**写连接 `SetMaxOpenConns(1)`** | 已实测输出 `journal_mode = wal`；SQLite 单写者特性与驱动无关 |
 | HTTP 路由 | **标准库 `net/http.ServeMux`**，不引 chi/gin/echo | Go 1.22+ 支持 `"GET /routes/{id}"`、最具体者优先、自动 405 + `Allow`、`{name...}`；反向代理瓶颈在字节转发，框架性能差异无意义 |
 | SPA 内嵌 | `//go:embed all:dist` + `fs.Sub` + `http.FileServerFS` | `all:` 前缀才能收 `.`/`_` 开头的文件；`index.html` 必须 `no-cache` |
-| 实时推送 | **SSE**（标准库 `http.Flusher`），不引 WebSocket 库 | 监控是**单向推流**：浏览器自动重连 + `Last-Event-ID`，纯 stdlib。WebSocket 的双向能力在此是纯负担。（将来若需上行控制通道再用 `coder/websocket v1.8.15`；`gorilla/websocket` 最后提交 2025-02、约 20 个月无 release，**不用**） |
+| 实时推送 | **未实现，面板用轮询**（仪表盘 5 秒一次） | 当初选型是 SSE（标准库 `http.Flusher`，单向推流、浏览器自动重连 + `Last-Event-ID`），但监控页最终用轮询就够了，**没有引入任何推流实现**。真要加时 SSE 仍是首选，WebSocket 的双向能力在此是纯负担 |
 | MC 协议 | **自研**（VarInt + 帧 + Handshake / Login Start / Status，约 125 行），**不引 go-mc** | `Tnze/go-mc` 最新 tag `v1.20.2`（2024-03），README 徽标只到 1.21 → 对当前 26.3（协议 **777**）包 ID 表全部失效 |
 | 密码哈希 | `golang.org/x/crypto/argon2` 的 `argon2.IDKey`，自管 salt / PHC 编码 | OWASP 推荐 argon2id；bcrypt 仅限遗留系统且有 72 字节截断 |
-| 日志 | 标准库 `log/slog` + `gopkg.in/natefinch/lumberjack.v2 v2.2.1` | slog 够用；lumberjack API 冻结但可用 |
+| 日志 | 标准库 `log/slog`，**只输出到 stdout** | slog 够用。当初考虑过 lumberjack 做文件轮转，实际没引入——进程输出交给运维侧收集。结构化的**连接日志**另行入库（见 §9.4），两条通道刻意分开 |
 | 配置 | `encoding/json` + 结构体 + 环境变量覆盖，**不引 viper** | viper 维护放缓且过度设计 |
-| 入参校验 | `go-playground/validator/v10 v10.30.5` | 活跃 |
+| 入参校验 | **手写校验**，未引入 validator | 请求体形态固定且字段少；手写能给出面板直接可读的中文提示，也少一个依赖 |
 | PROXY protocol | 发送侧约 30 行自研（v2 头格式固定）；**需要接收/解析时**再引 `pires/go-proxyproto v0.15.0` | 避开其 `DefaultPolicy = REQUIRE` 与 mc-router 的错误信任用法（见 §4.1 第 11 条） |
 
-**拟定结构：**
+**拟定结构**（保留作为当时的规划；**实际落地的目录以 [README 的「目录结构」](../README.md#目录结构) 为准**）：
 
 ```
 larxy/
@@ -703,10 +703,10 @@ larxy/
 |---|---|---|
 | **M0 骨架** ✅ | Go module、Vite 工程、`go:embed` 打通、SQLite 迁移、登录、`/api/health` | 单二进制启动，浏览器能登录看到空面板 → **已完成**（§16.3） |
 | **M1 核心转发** ✅ | `mcproto` 解析器、单路由、Handshake 分流、splice、status 路径 | **真 MC 客户端**连代理能进一个真实 Paper 后端 → **已完成**（§16.3） |
-| **M2 路由与面板** | 路由/别名/后端 CRUD、热重载、实时监控、玩家列表 | 面板加一条路由，不重启即生效并能看到玩家名字 |
-| **M3 高级能力** | LB 与**基于健康状态的摘除**、限流与 ACL、离线/维护 MOTD、IP 透传两模式、日志（基础健康探测已在 M2 提前落地，见 §16.5） | Paper 侧日志显示玩家真实 IP |
-| **M4 历史统计** | 采样落库、降采样保留、ECharts 图表、会话历史 | 30 天数据能按粒度正确绘制 |
-| **M5 收尾** | 端到端回归、压测、Windows 服务安装、发布脚本 | 见 §15 |
+| **M2 路由与面板** ✅ | 路由/别名/后端 CRUD、热重载、实时监控、玩家列表 | 面板加一条路由，不重启即生效并能看到玩家名字 → **已完成**（§16.5） |
+| **M3 高级能力** ✅ | LB 与**基于健康状态的摘除**、限流与 ACL、离线/维护 MOTD、IP 透传两模式、日志（基础健康探测已在 M2 提前落地，见 §16.5） | Paper 侧日志显示玩家真实 IP → **已完成** |
+| **M4 历史统计** ✅ | 采样落库、降采样保留、ECharts 图表、会话历史 | 30 天数据能按粒度正确绘制 → **已完成**（§9.5、§11.1） |
+| **M5 收尾** ⏳ | 端到端回归 ✅、压测、Windows 服务安装、发布脚本 | 端到端已就绪（`npm run verify` 跑 10 个套件）；**其余三项未做** |
 
 ---
 

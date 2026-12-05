@@ -116,13 +116,15 @@ function healthLabel(instance: InstanceView): string {
         <div class="k">{{ t('dashboard.onlinePlayers') }}</div>
         <div class="v">{{ overview?.players ?? 0 }}</div>
         <div class="sub faint">
-          {{ t('instances.usedByRoutes', { n: overview?.routes ?? 0 }) }}
+          {{ t('dashboard.instancesHint', { n: overview?.instances ?? 0 }) }}
         </div>
       </div>
       <div class="stat">
         <div class="k">{{ t('dashboard.activeConnections') }}</div>
         <div class="v">{{ overview?.connections ?? 0 }}</div>
-        <div class="sub faint">{{ overview?.instances ?? 0 }} instances</div>
+        <div class="sub faint">
+          {{ t('dashboard.routesHint', { n: overview?.routes ?? 0 }) }}
+        </div>
       </div>
       <div class="stat">
         <div class="k">{{ t('dashboard.bytesDown') }}</div>

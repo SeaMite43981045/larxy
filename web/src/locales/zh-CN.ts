@@ -45,6 +45,8 @@ export default {
     failed: '登录失败',
   },
   dashboard: {
+    instancesHint: "共 {n} 个实例",
+    routesHint: "共 {n} 条路由",
     chartTitle: "最近流量",
     chartPlayers: "在线玩家",
     chartConnections: "新连接",

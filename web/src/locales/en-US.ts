@@ -49,6 +49,8 @@ const enUS: typeof zhCN = {
     failed: 'Sign-in failed',
   },
   dashboard: {
+    instancesHint: "{n} instances",
+    routesHint: "{n} routes",
     chartTitle: "Recent traffic",
     chartPlayers: "Players online",
     chartConnections: "New connections",
