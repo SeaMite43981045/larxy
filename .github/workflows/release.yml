@@ -1,0 +1,111 @@
+name: Release
+
+# Pushing a version tag is the act of releasing, so that is the trigger.
+#
+# workflow_dispatch exists because a tag created before this workflow existed (v1.0 is
+# one) can never fire a push event: without a manual entry point the first release
+# would require deleting and re-pushing the tag.
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: '要发布的已有标签，例如 v1.0'
+        required: true
+
+permissions:
+  # Creating a release and uploading assets needs write access to contents.
+  contents: write
+
+concurrency:
+  # Keyed by the tag, not the ref: a manual dispatch runs on a branch, and two
+  # dispatches for the same tag must not race to create the same release.
+  group: release-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    name: release
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # A manual dispatch would otherwise check out the branch, and `git describe`
+          # would then produce v1.0-N-g<sha> if the branch had moved past the tag.
+          ref: ${{ inputs.tag || github.ref }}
+          # The build derives its version from the tag, which a shallow clone lacks.
+          fetch-depth: 0
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 12.8.1
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+          cache-dependency-path: web/pnpm-lock.yaml
+
+      # A release that does not pass its own tests is worse than no release.
+      - name: Vet
+        run: go vet ./...
+
+      - name: Test
+        run: go test ./... -count=1
+
+      - name: Install frontend dependencies
+        working-directory: web
+        run: pnpm install --frozen-lockfile
+
+      - name: Build artifacts
+        run: ./scripts/release.sh
+
+      # The only check that proves a published binary actually starts. The other
+      # targets cannot run here, so they are verified by inspection instead.
+      - name: Smoke-test the linux artifact
+        env:
+          TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/smoke"
+          tar -xzf dist/larxy_*_linux_amd64.tar.gz -C "$RUNNER_TEMP/smoke"
+          bin=$(echo "$RUNNER_TEMP"/smoke/larxy_*_linux_amd64/larxy)
+          reported=$("$bin" --version)
+          echo "$reported"
+          case "$reported" in
+            *"$TAG"*) ;;
+            *)
+              echo "the artifact reports '$reported', expected it to contain '$TAG'" >&2
+              exit 1
+              ;;
+          esac
+
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          set -euo pipefail
+          # The tag's own message is the release body, so the curated notes are not
+          # written a second time and cannot drift from the tag.
+          git tag -l --format='%(contents)' "$TAG" > "$RUNNER_TEMP/notes.md"
+          files=(dist/*.zip dist/*.tar.gz dist/SHA256SUMS)
+
+          # Re-running a failed job should finish the release, not refuse because a
+          # partial release already exists.
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "${files[@]}" --clobber
+          elif [ -s "$RUNNER_TEMP/notes.md" ]; then
+            gh release create "$TAG" "${files[@]}" \
+              --title "$TAG" --notes-file "$RUNNER_TEMP/notes.md"
+          else
+            gh release create "$TAG" "${files[@]}" \
+              --title "$TAG" --generate-notes
+          fi

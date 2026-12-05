@@ -90,4 +90,26 @@ fi
 echo "==> binary  version=$version commit=$commit"
 go build -ldflags "-X main.version=$version -X main.commit=$commit" -o "$out" ./cmd/larxy
 
-echo "==> $("$out" --version)"
+# Running the result only makes sense when it was built for this machine. A
+# cross-compiled target (GOOS/GOARCH set to something else) would otherwise fail here
+# with "cannot execute binary file" after a perfectly good build.
+host_os="$(uname -s)"
+case "$host_os" in
+    MINGW* | MSYS* | CYGWIN*) host_os="windows" ;;
+    *) host_os="$(printf '%s' "$host_os" | tr '[:upper:]' '[:lower:]')" ;;
+esac
+host_arch="$(uname -m)"
+case "$host_arch" in
+    x86_64 | amd64) host_arch="amd64" ;;
+    aarch64 | arm64) host_arch="arm64" ;;
+    i?86) host_arch="386" ;;
+esac
+
+target_os="${GOOS:-$host_os}"
+target_arch="${GOARCH:-$host_arch}"
+
+if [ "$target_os" = "$host_os" ] && [ "$target_arch" = "$host_arch" ]; then
+    echo "==> $("$out" --version)"
+else
+    echo "==> cross-compiled for $target_os/$target_arch (not run here)"
+fi

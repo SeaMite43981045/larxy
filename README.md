@@ -20,6 +20,7 @@
 - [配置参考](#配置参考)
 - [部署](#部署)
 - [测试](#测试)
+- [发布](#发布)
 - [目录结构](#目录结构)
 - [文档索引](#文档索引)
 - [已知限制与非目标](#已知限制与非目标)
@@ -555,11 +556,52 @@ node test/screenshots/make-screenshots.js
 
 ---
 
+## 发布
+
+**打标签就是发布。** `.github/workflows/release.yml` 在推送 `v*` 标签时自动跑：
+
+1. `go vet` + `go test`（**测试不过就不发布**）；
+2. 构建前端，再交叉编译三个目标；
+3. 解出 `linux/amd64` 产物并执行 `--version`，断言它报出的版本包含该标签——这是唯一能证明"发出去的二进制真能启动"的检查；
+4. 用该标签的说明作为发布正文，创建 Release 并上传资产。
+
+产物：
+
+| 文件 | 内容 |
+|---|---|
+| `larxy_<版本>_windows_amd64.zip` | `larxy.exe` + `README.md` + `LICENSE` |
+| `larxy_<版本>_linux_amd64.tar.gz` | 同上，`larxy` |
+| `larxy_<版本>_linux_arm64.tar.gz` | 同上 |
+| `SHA256SUMS` | 校验和；下载后 `sha256sum -c SHA256SUMS` |
+
+归档解压后是**单个顶层目录**，不会散落一地把当前目录弄乱。加一个平台只需在 `scripts/release.sh` 的 `targets` 里加一行。
+
+**为什么能在 Linux 上交叉编译 Windows 产物**：二进制是纯 Go（`CGO_ENABLED=0`，SQLite 用 `modernc.org/sqlite`），不需要目标平台的头文件和链接器。
+
+### 本地复现
+
+```bash
+./scripts/release.sh          # 产物落在 dist/（已被 .gitignore 忽略）
+```
+
+### 补发已存在的标签
+
+`v1.0` 在本工作流存在之前就已推送，**推送事件不会再触发**。这种情况用 `workflow_dispatch` 手动指定标签发布（GitHub → Actions → Release → Run workflow），而不是删掉标签重推。
+
+### 推送
+
+```bash
+git push
+git push origin v1.0     # 标签要单独推，git push 不带它
+```
+
+---
+
 ## 目录结构
 
 ```
 cmd/larxy/           入口：参数、首次启动引导、优雅关闭
-scripts/             构建脚本（版本号从 git tag 派生）
+scripts/             构建与发布脚本（版本号从 git tag 派生）
 internal/
   config/            默认值、JSON 文件、环境变量、校验
   store/             SQLite 打开与 PRAGMA、迁移、各仓储
