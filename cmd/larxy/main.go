@@ -31,9 +31,15 @@ import (
 	"github.com/SeaMite43981045/larxy/internal/store"
 )
 
-// Overridden at build time with:
+// Overridden at build time by scripts/build.sh and scripts/build.ps1, which derive
+// both values from the repository instead of asking the builder to type them:
 //
-//	go build -ldflags "-X main.version=1.0.0 -X main.commit=$(git rev-parse --short HEAD)"
+//	version = git describe --tags --always --dirty
+//	commit  = git rev-parse --short HEAD
+//
+// "dev" and "none" are the honest labels for a binary built without that metadata
+// (a plain `go build`, or a checkout with no git history), so they are never replaced
+// with a guess.
 var (
 	version = "dev"
 	commit  = "none"

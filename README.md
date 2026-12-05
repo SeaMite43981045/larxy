@@ -117,31 +117,56 @@
 
 **必须先构建前端**：Vite 的输出直接写进 `internal/web/dist`，Go 用 `//go:embed all:dist` 把它编进二进制。
 
-```bash
-# 1. 前端
-cd web
-pnpm install
-pnpm build            # = vite build && vue-tsc --noEmit && postbuild
+最省事的方式是用仓库自带的构建脚本，它会先构建前端、再编译二进制，并且**版本号自动从 git tag 派生**：
 
-# 2. 二进制
-cd ..
-go build -o larxy ./cmd/larxy
+```bash
+cd web && pnpm install && cd ..   # 只需一次
+./scripts/build.sh                # 前端 + 二进制
 ```
 
-Windows 上把最后一行换成：
+Windows（PowerShell）：
 
 ```powershell
-go build -o larxy.exe ./cmd/larxy
+cd web; pnpm install; cd ..       # 只需一次
+.\scripts\build.ps1
 ```
 
-加上版本信息（面板左下角会显示）：
+脚本做三件事，最后一行会打印实际的 `--version`：
+
+```
+==> frontend
+==> binary  version=v1.0 commit=<短哈希>
+==> larxy v1.0 (<短哈希>)
+```
+
+| 参数 | 作用 |
+|---|---|
+| `--skip-web` / `-SkipWeb` | 跳过前端，只重编译 Go。改了 Go 代码时用 |
+| `--out <path>` / `-Out <path>` | 指定输出路径（默认 `larxy` / `larxy.exe`） |
+
+手动构建也行，只是**不会带上版本信息**：
 
 ```bash
-go build -ldflags "-X main.version=0.1.0 -X main.commit=$(git rev-parse --short HEAD)" -o larxy ./cmd/larxy
+cd web && pnpm build              # = vite build && vue-tsc --noEmit && postbuild
+cd .. && go build -o larxy ./cmd/larxy
 ```
 
 > `internal/web/dist` 里有一个被跟踪的 `.gitkeep`，因为 `//go:embed` 要求目录存在。每次
 > `pnpm build` 会清空该目录，`web/scripts/postbuild.mjs` 负责把它放回去。
+
+### 版本号从哪来
+
+构建脚本用 `git describe --tags --always --dirty` 取版本，用 `git rev-parse --short HEAD` 取提交：
+
+| 情况 | `--version` 显示 |
+|---|---|
+| 正好在打了 tag 的提交上（当前为 `v1.0`） | `larxy v1.0 (<sha>)` |
+| 在两次 tag 之间 | `larxy <sha> (<sha>)` |
+| 工作区有未提交改动 | 追加 `-dirty` |
+| 没有 git（源码包、无 tag 的浅克隆） | `larxy dev (none)` |
+
+**刻意不手写版本号**：手写正是"二进制声称自己是某个发布版、实际却不匹配"的来源。
+`dev` / `none` 是"没有注入构建元数据"时唯一诚实的标签，所以源码里的默认值永远是它们。
 
 ### 前端开发
 
@@ -534,6 +559,7 @@ node test/screenshots/make-screenshots.js
 
 ```
 cmd/larxy/           入口：参数、首次启动引导、优雅关闭
+scripts/             构建脚本（版本号从 git tag 派生）
 internal/
   config/            默认值、JSON 文件、环境变量、校验
   store/             SQLite 打开与 PRAGMA、迁移、各仓储

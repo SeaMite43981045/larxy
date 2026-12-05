@@ -1,10 +1,13 @@
 name: CI
 
 on:
+  # The default branch, which is `main`. A filter naming the wrong branch is silent:
+  # the workflow simply never runs.
   push:
-    branches: [master]
+    branches: [main]
+  # Every pull request, from any branch: filtering these would only skip the runs
+  # that most need checking.
   pull_request:
-    branches: [master]
 
 # A superseded run on the same ref has nothing to add, so cancel it and save the
 # queue rather than waiting for a branch that already moved on.
@@ -29,6 +32,10 @@ jobs:
 
     steps:
       - uses: actions/checkout@v4
+        with:
+          # The build derives its version from the tag. A shallow checkout has no
+          # tags, so it could only ever report a commit hash.
+          fetch-depth: 0
 
       - uses: actions/setup-go@v5
         with:
@@ -46,6 +53,13 @@ jobs:
       # .gitkeep there is what makes //go:embed resolve on a fresh clone.
       - name: Build
         run: go build ./...
+
+      # The release build, so the version derivation is tested rather than assumed.
+      # Linux only because the script is bash; the Windows leg is already covered by
+      # the plain compile above.
+      - name: Release build (version from the tag)
+        if: runner.os == 'Linux'
+        run: ./scripts/build.sh --skip-web --out "$RUNNER_TEMP/larxy"
 
   web:
     name: web
